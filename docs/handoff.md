@@ -4,7 +4,8 @@
 
 ## 1. 현재 상태
 
-- 릴리즈된 버전: **v0.5.2**(https://github.com/OhSorry-DP/streamcut/releases/tag/v0.5.2, 2026-10-11 푸시·릴리즈 완료, 포터블 SHA-256 일치·`latest.yml` 0.5.2 확인). 내용: 대체 플레이어 HUD — 클릭 재생/정지 아이콘(450ms+180ms 페이드), 재생 시간/전체 길이(원본 기준), 진행바 클릭 탐색(앱의 타임라인 onSeek 경로 재사용), 음소거 버튼·음량 슬라이더·`M` 키(상태는 `createApp` 의 `localAudioState` — 실행 중만 유지), 실제 EOF 와 메타데이터 길이 사이 탐색을 endpoint 처리(로딩 무한 대기 수정, `local-player.js` `isEndpointTarget`).
+- 릴리즈된 버전: **v0.6.0**(https://github.com/OhSorry-DP/streamcut/releases/tag/v0.6.0, 2026-12-26 푸시·릴리즈 완료, 첨부 4개 SHA-256 일치·`latest.yml` 0.6.0 확인). 내용: 클립 후보(INF ID 5개까지), 구간 통째 이동·단축키. 상세는 `phases/phase-1-20261226/clip-candidates.md`. 전체 시험 403개 통과. 0.5.2 앱이 새 버전 0.6.0 을 감지하고 알림을 띄우는 것까지 확인했다(릴리즈 직후 몇 분은 이전 버전을 최신으로 본다). 다운로드·재시작 설치는 아직 실행해 보지 못했다.
+- 직전 **v0.5.2**(https://github.com/OhSorry-DP/streamcut/releases/tag/v0.5.2, 2026-10-11 푸시·릴리즈 완료, 포터블 SHA-256 일치·`latest.yml` 0.5.2 확인). 내용: 대체 플레이어 HUD — 클릭 재생/정지 아이콘(450ms+180ms 페이드), 재생 시간/전체 길이(원본 기준), 진행바 클릭 탐색(앱의 타임라인 onSeek 경로 재사용), 음소거 버튼·음량 슬라이더·`M` 키(상태는 `createApp` 의 `localAudioState` — 실행 중만 유지), 실제 EOF 와 메타데이터 길이 사이 탐색을 endpoint 처리(로딩 무한 대기 수정, `local-player.js` `isEndpointTarget`).
 - 직전 **v0.5.1**(2026-10-10): 비연속 구간 버퍼 재사용(MediaSource 유지, 절대 시각, 최대 4구간·720초, 거리 기반 제거), ffmpeg 최초 자동 설치·선택형 갱신(공개 빌드 저장소 릴리즈 브랜치 GPL 정적 빌드, 체크섬 검증, 교체 전 큐·미리보기 대기), 작업 실패 원인 분류 안내, Shift+←/→ 1분 이동, `[` 다운로드. 직전 v0.5.0 은 이름 변경(Stream Cut). 저장소 이력은 0.5.0 때 한 커밋으로 새로 시작했고 옛 릴리즈는 삭제했다. `appId`(`com.ohsorry.ytcut`)와 userData 폴더(`%APPDATA%YT Cut`)는 유지(`--user-data-dir` 를 명시하면 그 경로를 우선 — 검증 격리용). **자동 업데이트(0.4.x/0.5.0 설치본 → 0.5.1 감지·다운로드·재시작 설치)는 아직 실행해 보지 못했다 — 아래 「다음에 할 일」.**
 - 0.4.x 까지의 릴리즈별 변경(상세는 `docs/changelog.md`):
   - **v0.4.1**: 대체 플레이어를 MSE(MediaSource) 방식으로 교체하고 미리보기 입력을 10MB Range 청크 프록시로 받도록 변경, 다운로드 파일명 지정·출력 폴더 바로 아래 저장(`flat-v1`)·대기열 이름 변경(완료 항목은 디스크 파일도 개명)·「삭제된 파일」 감지, 설정 2단 모달.
