@@ -254,7 +254,7 @@ test('save rejection rejects add, prevents spawning and success notices; shutdow
   assert.equal(f.writes.at(-1)[0].status, 'waiting');
 });
 
-test('automatic retry checks the 20 second boundary, waits three seconds once, cancels and recovers safely', async () => {
+test('automatic retry checks the 20 second boundary, waits three seconds up to three times, cancels and recovers safely', async () => {
   const f = fixture(); await f.jobs.init();
   const a = await f.jobs.add(snapshot('mkv'));
   const old = f.starts[0].callbacks;
@@ -287,7 +287,12 @@ test('automatic retry checks the 20 second boundary, waits three seconds once, c
   assert.equal(automatic.starts[1].item.attempt, 2);
   await firstCallbacks.onDone({ path: 'late.mkv' });
   assert.equal(automatic.jobs.list()[0].status, 'running');
-  await automatic.starts[1].callbacks.onError(Object.assign(new Error('again'), { classification: 'NETWORK', elapsedMs: 100, progress: 0, phase: 'downloading' }));
+  for (let index = 1; index <= 3; index++) {
+    assert.equal(automatic.starts.length, index + 1);
+    await automatic.starts[index].callbacks.onError(Object.assign(new Error('again'), { classification: 'NETWORK', elapsedMs: 100, progress: 0, phase: 'downloading' }));
+    await automatic.clock.advance(3000);
+  }
+  assert.equal(automatic.starts.length, 4);
   assert.equal(automatic.jobs.list()[0].status, 'failed');
   assert.equal(automatic.jobs.list()[0].autoRetryUsed, true);
   await automatic.jobs.shutdown();
