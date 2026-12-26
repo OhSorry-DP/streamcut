@@ -20,7 +20,7 @@ import { createYtdlpUpdater, createManagedTool } from './lib/ytdlp-updater.js';
 import { createFfmpegDescriptor } from './lib/ffmpeg-tool.js';
 import { safeToolError } from './lib/tool-errors.js';
 import { createPreviewStream } from './lib/preview-stream.js';
-import { loadPlayClips } from './lib/play-clips.js';
+import { loadPlayClips, parseInfIds } from './lib/play-clips.js';
 
 const { autoUpdater } = updaterPkg;
 
@@ -295,10 +295,10 @@ function installIPC() {
     return structuredClone(settings);
   }));
   handle('settings:save-inf-id', input => serializeSettingsSave(async () => {
-    if (!record(input) || typeof input.infId !== 'string' || !/^[A-Za-z0-9]{0,64}$/.test(input.infId.trim())) {
-      throw invalid('INVALID_INF_ID', 'INF ID는 영문과 숫자 1~64자로 입력하세요.');
-    }
-    const next = { ...settings, infId: input.infId.trim() };
+    if (!record(input) || typeof input.infId !== 'string') throw invalid('INVALID_INF_ID', 'INF ID는 영문과 숫자 1~64자로, 여러 개면 쉼표로 구분해 5개까지 입력하세요.');
+    let ids;
+    try { ids = parseInfIds(input.infId); } catch (error) { throw invalid(error.code, error.message); }
+    const next = { ...settings, infId: ids.join(', ') };
     await jobs.saveSettings(next);
     settings = next;
     return { infId: settings.infId };
@@ -309,10 +309,9 @@ function installIPC() {
     if (!record(input) || !validRequestId || typeof input.videoId !== 'string') {
       throw invalid('INVALID_REQUEST', '요청이 올바르지 않습니다.');
     }
-    const infId = typeof input.infId === 'string' ? input.infId.trim() : '';
-    if (!/^[A-Za-z0-9]{1,64}$/.test(infId)) {
-      throw invalid('INVALID_INF_ID', 'INF ID는 영문과 숫자 1~64자로 입력하세요.');
-    }
+    const infId = typeof input.infId === 'string' ? input.infId : '';
+    try { if (!parseInfIds(infId).length) throw invalid('INVALID_INF_ID', 'INF ID는 영문과 숫자 1~64자로, 여러 개면 쉼표로 구분해 5개까지 입력하세요.'); }
+    catch (error) { throw invalid(error.code || 'INVALID_INF_ID', error.message); }
     const video = metadataCache.get(input.videoId);
     if (!video) {
       throw invalid('CLIPS_VIDEO', '영상을 다시 불러와 주세요.');
@@ -333,11 +332,12 @@ function installIPC() {
       if (controller.signal.aborted) {
         throw invalid('ABORTED', '후보 조회가 취소되었습니다.');
       }
-      return { requestId: input.requestId, plays: result.plays };
+      return { requestId: input.requestId, plays: result.plays, failedIds: result.failedIds };
     } catch (error) {
       if (error.code === 'ABORTED') {
         throw invalid('ABORTED', '후보 조회가 취소되었습니다.');
       }
+      if (error.code === 'INVALID_INF_ID') throw invalid(error.code, error.message);
       throw invalid('PLAYS_FAILED', '플레이 기록을 불러오지 못했습니다.');
     } finally {
       if (clipRequests.get(input.requestId) === controller) clipRequests.delete(input.requestId);

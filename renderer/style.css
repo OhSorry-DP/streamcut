@@ -52,7 +52,7 @@ h2 { font-size: 17px; }
 .main-panel:has(#update-banner:not([hidden])) .player-area { min-height: 0; }
 .load-controls { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .load-controls input { flex: 1; width: 0; }
-.load-controls #inf-id { flex: 0 0 158px; width: 158px; font-variant-numeric: tabular-nums; }
+.load-controls #inf-id { flex: 0 0 256px; width: 256px; font-variant-numeric: tabular-nums; }
 .editor { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
 .editor > :not(.player-area) { flex-shrink: 0; }
 #video-title { font-size: 15px; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -15,8 +15,9 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
   let state = { video: null, timeline: { startSec: 0, endSec: 0 }, cutMode: 'accurate', format: 'mp4', fileName: '' };
   let generation = 0;
   let clipGeneration = 0, clipRequestId = null, clipRows = [], clipSelected = new Set(), clipBusy = false;
+  let clipFailedIds = [], clipLoadSucceeded = false, clipStatus = 'INF ID를 넣고 불러오면 이 방송에서 친 판이 여기에 나옵니다.';
   let clipLoadId = '';
-  let clipSaveFailed = false;
+  let clipSaveFailed = '';
   let activeClipId = null;
   let rangeUnspecified = false;
   let settingsLoaded = false;
@@ -534,9 +535,9 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
       if (activeClipId === play.id) li.scrollIntoView?.({ block: 'nearest' });
     }
     if (el('plays-status')) {
-      if (clipSaveFailed) el('plays-status').textContent = 'INF ID를 저장하지 못했습니다.';
-      else if (clipRows.length && rows.length === 0) el('plays-status').textContent = '조건에 맞는 클립 후보가 없습니다.';
-      else if (el('plays-status').textContent === '조건에 맞는 클립 후보가 없습니다.') el('plays-status').textContent = '';
+      const notices = [clipSaveFailed, clipFailedIds.length ? `${clipFailedIds.join(', ')} 기록은 불러오지 못했습니다.` : '', clipStatus];
+      if (clipLoadSucceeded) notices.push(clipRows.length ? (rows.length ? '' : '조건에 맞는 클립 후보가 없습니다.') : '조회 범위 내 이 방송의 플레이 기록이 없습니다.');
+      el('plays-status').textContent = [...new Set(notices.filter(Boolean))].join(' ');
     }
     renderClipFooter();
   }
@@ -546,10 +547,13 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
     clipRequestId = null;
     clipRows = [];
     clipSelected.clear();
+    clipFailedIds = [];
+    clipLoadSucceeded = false;
+    clipStatus = status || 'INF ID를 넣고 불러오면 이 방송에서 친 판이 여기에 나옵니다.';
+    clipSaveFailed = '';
     activeClipId = null;
     renderClips();
     timelineView.setClips?.([], () => {});
-    if (el('plays-status')) el('plays-status').textContent = status || 'INF ID를 넣고 불러오면 이 방송에서 친 판이 여기에 나옵니다.';
   }
   function chooseClip(play) {
     if (!ready || !validClip(play)) return;
@@ -582,19 +586,24 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
     if (!fixedId || typeof ytcut.loadPlayClips !== 'function' || !el('plays-status')) return;
     const requestId = crypto.randomUUID();
     clipRequestId = requestId;
-    if (!clipSaveFailed) el('plays-status').textContent = '클립 후보를 불러오는 중…';
+    clipRows = [];
+    clipFailedIds = [];
+    clipLoadSucceeded = false;
+    clipStatus = '클립 후보를 불러오는 중…';
+    renderClips();
     const result = await ytcut.loadPlayClips({ requestId, infId: fixedId, videoId: video.videoId });
     if (disposed || loadGeneration !== generation || fixedClipGeneration !== clipGeneration || clipLoadId !== fixedId || clipRequestId !== requestId || (result?.ok && result.value?.requestId !== requestId)) return;
     clipRequestId = null;
     if (!result.ok) {
-      el('plays-status').textContent = result.error?.message || '플레이 기록을 불러오지 못했습니다.';
+      clipStatus = result.error?.message || '플레이 기록을 불러오지 못했습니다.';
+      renderClips();
       return;
     }
     clipRows = result.value.plays;
+    clipFailedIds = Array.isArray(result.value.failedIds) ? result.value.failedIds : [];
+    clipLoadSucceeded = true;
     clipSelected.clear();
-    el('plays-status').textContent = clipSaveFailed
-      ? 'INF ID를 저장하지 못했습니다.'
-      : clipRows.length ? '' : '조회 범위 내 이 방송의 플레이 기록이 없습니다.';
+    clipStatus = '';
     renderClips();
     refreshClipMarkers();
   }
@@ -639,9 +648,10 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
       clipBusy = false;
       renderClips();
       if (fixedGeneration === clipGeneration && el('plays-status')) {
-        el('plays-status').textContent = failure
+        clipStatus = failure
           ? `${succeeded}판 추가 후 중단: ${failure.message || failure}`
           : `${succeeded}판을 다운로드 목록에 추가했습니다.`;
+        renderClips();
       }
     }
   }
@@ -656,10 +666,10 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
     const fixedInfId = restored ? '' : String(el('inf-id')?.value || '').trim();
     clipLoadId = fixedInfId;
     selectSideTab(!restored && fixedInfId ? 'plays' : 'queue');
-    clipSaveFailed = false;
+    clipSaveFailed = '';
     rangeUnspecified = false;
     activeClipId = null;
-    if (!restored && typeof ytcut.saveInfId === 'function') void ytcut.saveInfId(fixedInfId).then(result => { if (!result?.ok && requestId === generation && saveClipGeneration === clipGeneration) { clipSaveFailed = true; if (el('plays-status')) el('plays-status').textContent = 'INF ID를 저장하지 못했습니다.'; } }).catch(() => { if (requestId === generation && saveClipGeneration === clipGeneration) { clipSaveFailed = true; if (el('plays-status')) el('plays-status').textContent = 'INF ID를 저장하지 못했습니다.'; } });
+    if (!restored && typeof ytcut.saveInfId === 'function') void ytcut.saveInfId(fixedInfId).then(result => { if (!result?.ok && requestId === generation && saveClipGeneration === clipGeneration) { clipSaveFailed = result.error?.message || 'INF ID를 저장하지 못했습니다.'; renderClips(); } }).catch(error => { if (requestId === generation && saveClipGeneration === clipGeneration) { clipSaveFailed = error?.message || 'INF ID를 저장하지 못했습니다.'; renderClips(); } });
     buffering = false;
     if (loadState) {
       if (loadState.owner) loadState.owner.active = false;
@@ -698,10 +708,11 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
       ready = true;
       renderEditor();
       if (!restored && fixedInfId && Number.isFinite(metadata.releaseTimestamp) && metadata.releaseTimestamp > 0 && saveClipGeneration === clipGeneration && clipLoadId === fixedInfId) {
-        void requestClips(copy(metadata), fixedInfId, requestId, saveClipGeneration).catch(error => { if (requestId === generation && saveClipGeneration === clipGeneration && !clipSaveFailed && el('plays-status')) el('plays-status').textContent = error?.message || '플레이 기록을 불러오지 못했습니다.'; });
+        void requestClips(copy(metadata), fixedInfId, requestId, saveClipGeneration).catch(error => { if (requestId === generation && saveClipGeneration === clipGeneration && !clipSaveFailed) { clipStatus = error?.message || '플레이 기록을 불러오지 못했습니다.'; clipLoadSucceeded = false; renderClips(); } });
         selectSideTab('plays');
       } else if (!restored && fixedInfId && saveClipGeneration === clipGeneration && clipLoadId === fixedInfId) {
-        el('plays-status').textContent = '방송 시작 시각이 없어 클립 후보를 만들 수 없습니다.';
+        clipStatus = '방송 시작 시각이 없어 클립 후보를 만들 수 없습니다.';
+        renderClips();
         selectSideTab('plays');
       } else if (!fixedInfId || restored) {
         selectSideTab('queue');

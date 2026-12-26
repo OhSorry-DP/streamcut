@@ -10,6 +10,7 @@ import vm from 'node:vm';
 import { constants } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { getLegacyUserDataPath } from '../lib/updater.js';
+import { parseInfIds } from '../lib/play-clips.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { safeToolError } from '../lib/tool-errors.js';
 import { createStore } from '../lib/store.js';
@@ -1431,7 +1432,7 @@ async function mainHarness(jobs, options = {}) {
   }
   const source = (await fs.readFile('main.js', 'utf8')).split('async function initialize()')[0]
     .replace(/^import .*;\r?$/gm, '').replaceAll('import.meta.url', JSON.stringify(new URL('../main.js', import.meta.url).href));
-  const context = vm.createContext({ path, fileURLToPath: url => new URL(url).pathname, URL, structuredClone,
+  const context = vm.createContext({ parseInfIds, path, fileURLToPath: url => new URL(url).pathname, URL, structuredClone,
     app: { commandLine: { hasSwitch: () => false }, getPath: () => os.tmpdir(), setPath() {} }, getLegacyUserDataPath, AsyncLocalStorage, safeToolError, createYtdlpUpdater: () => ({}), createManagedTool: () => ({}), createFfmpegDescriptor: () => ({}), createRunner: () => options.runner || {}, createPreviewStream: () => options.preview || {}, updaterPkg: { autoUpdater: {} },
     stat: fs.stat, mkdir: fs.mkdir, access: fs.access, constants, isDeepStrictEqual, normalizeYouTubeUrl, normalizeFileName, validateStateSnapshot,
     BrowserWindow: Window, Menu: { setApplicationMenu() {} }, ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
