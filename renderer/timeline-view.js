@@ -13,6 +13,7 @@ export function createTimelineView(root, { onChange = () => {}, onSeek = () => {
   const start = find('start-handle'), end = find('end-handle');
   const startInput = find('start-input'), endInput = find('end-input'), zoomInput = find('zoom-input');
   let state = null, duration = 0, pointer = null, destroyed = false, expectedScroll = null;
+  let suppressClick = false;
   const listeners = [];
   const width = () => Math.max(1, scroll.clientWidth || scroll.getBoundingClientRect().width);
   const copy = value => value === null ? null : structuredClone(value);
@@ -69,7 +70,36 @@ export function createTimelineView(root, { onChange = () => {}, onSeek = () => {
   }, { passive: true });
   listen(scroll, 'click', event => {
     if (!state) return;
+    if (suppressClick) { suppressClick = false; event.preventDefault(); event.stopPropagation(); return; }
     onSeek(xToTime(event.clientX - scroll.getBoundingClientRect().left, width(), state, duration));
+  });
+  listen(selection, 'pointerdown', event => {
+    if (!state || event.button !== 0) return;
+    suppressClick = false;
+    pointer = { target: selection, id: event.pointerId, x: event.clientX,
+      startSec: state.startSec, endSec: state.endSec, moved: false };
+    selection.setPointerCapture(event.pointerId);
+  });
+  listen(selection, 'pointermove', event => {
+    if (pointer?.target !== selection || pointer.id !== event.pointerId) return;
+    const deltaX = event.clientX - pointer.x;
+    if (Math.abs(deltaX) < 3 && !pointer.moved) return;
+    pointer.moved = true;
+    const delta = deltaX * duration / (width() * state.zoom);
+    const bounded = Math.max(-pointer.startSec, Math.min(duration - pointer.endSec, delta));
+    publish({ ...state, startSec: pointer.startSec + bounded, endSec: pointer.endSec + bounded });
+  });
+  const finishSelectionPointer = (event, cancelled = false) => {
+    if (pointer?.target !== selection || pointer.id !== event.pointerId) return;
+    const active = pointer;
+    suppressClick = !cancelled && active.moved;
+    pointer = null;
+    if (selection.hasPointerCapture(active.id)) selection.releasePointerCapture(active.id);
+  };
+  listen(selection, 'pointerup', event => finishSelectionPointer(event));
+  listen(selection, 'pointercancel', event => finishSelectionPointer(event, true));
+  listen(selection, 'lostpointercapture', event => {
+    if (pointer?.target === selection && pointer.id === event.pointerId) pointer = null;
   });
   listen(scroll, 'wheel', event => {
     if (!state || !event.ctrlKey) return;
@@ -139,8 +169,10 @@ export function createTimelineView(root, { onChange = () => {}, onSeek = () => {
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      if (pointer?.handle.hasPointerCapture(pointer.id)) pointer.handle.releasePointerCapture(pointer.id);
+      if (pointer?.target === selection && selection.hasPointerCapture(pointer.id)) selection.releasePointerCapture(pointer.id);
+      if (pointer?.handle?.hasPointerCapture(pointer.id)) pointer.handle.releasePointerCapture(pointer.id);
       pointer = null;
+      suppressClick = false;
       listeners.forEach(remove => remove());
       observer?.disconnect();
     },

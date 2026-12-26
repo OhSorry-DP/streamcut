@@ -1,5 +1,5 @@
 import { formatTime } from '../lib/time.js';
-import { normalizeTimeline } from '../lib/timeline.js';
+import { normalizeTimeline, moveTimelineBoundary, moveTimelineRange } from '../lib/timeline.js';
 import { createPlayer } from './player.js';
 import { createLocalPlayer } from './local-player.js';
 import { safeToolError } from '../lib/tool-errors.js';
@@ -27,6 +27,9 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
   let queueRows = [];
   const queueNames = new Map();
   let refreshFilesTimer;
+  let keyboardSeekTimer;
+  let keyboardSeekGeneration = 0;
+  let pendingKeyboardSeek = null;
   const listeners = [];
   const toolsEnabled = ['toolsState', 'checkTool', 'downloadTool', 'onToolsChanged'].every(name => typeof ytcut[name] === 'function');
   let toolsState = null, toolsPushes = 0, toolsBusy = new Set(), toolsAcked = new Set(), toolsAutoAcking = new Set();
@@ -171,6 +174,7 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
     if (kind === 'local') load.localAttempted = true;
     else if (switched) load.youtubeFallbackAttempted = true;
     const previousOwner = load.owner;
+    cancelKeyboardSeek();
     if (previousOwner) previousOwner.active = false;
     const reusable = kind === 'youtube' && !switched && player && !previousOwner;
     if (!reusable) { const old = player; player = undefined; old?.destroy(); replaceMount(); }
@@ -209,6 +213,7 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
         previewReady = true;
         renderEditor();
         finishLoading(load.id);
+        if (pendingKeyboardSeek) scheduleKeyboardSeek(0);
       } catch (error) {
         if (ownsPlayer(load, owner)) await handlePlayerFailure(load, owner, error);
       }
@@ -430,6 +435,7 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
     if (ready && state.video) timelineView.set(copy(state.video), copy(state.timeline));
   }
   async function edit(video, restored) {
+    cancelKeyboardSeek();
     message(null);
     playerMessage(null);
     if (!restored) activeItemId = null;
@@ -722,6 +728,7 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
   const onChange = timeline => { if (ready) state.timeline = copy(timeline); };
   const onTime = seconds => {
     if (!ready || !previewReady) return;
+    if (pendingKeyboardSeek) return;
     if (previewing && seconds >= state.timeline.endSec) {
       previewing = false;
       seconds = state.timeline.endSec;
@@ -734,6 +741,7 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
   };
   const onSeek = seconds => {
     if (!ready || !previewReady) return;
+    cancelKeyboardSeek();
     previewing = false;
     state.timeline.playheadSec = Math.min(Math.max(seconds, 0), state.video.durationSec);
     player.seekAndPlay(seconds).catch(message);
@@ -741,6 +749,7 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
   const currentTime = () => Math.min(state.video.durationSec, Math.max(0, Number(player.getTime()) || 0));
   const preview = () => {
     if (!ready || !previewReady) return;
+    cancelKeyboardSeek();
     previewing = true;
     state.timeline.playheadSec = state.timeline.startSec;
     timelineView.set(copy(state.video), copy(state.timeline));
@@ -766,6 +775,49 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
     return tag === 'textarea' || tag === 'select' || (tag === 'input' &&
       !['range', 'button', 'submit', 'reset', 'checkbox', 'radio', 'color', 'file', 'image', 'hidden'].includes(target.type?.toLowerCase()));
   };
+  function cancelKeyboardSeek() {
+    clearTimeout(keyboardSeekTimer);
+    keyboardSeekTimer = undefined;
+    pendingKeyboardSeek = null;
+    keyboardSeekGeneration++;
+  }
+  function scheduleKeyboardSeek(delay = 70) {
+    clearTimeout(keyboardSeekTimer);
+    keyboardSeekTimer = undefined;
+    if (!pendingKeyboardSeek || !previewReady || disposed) return;
+    const active = pendingKeyboardSeek;
+    keyboardSeekTimer = setTimeout(() => {
+      keyboardSeekTimer = undefined;
+      if (pendingKeyboardSeek !== active || active.generation !== keyboardSeekGeneration || !previewReady || disposed) return;
+      const seek = typeof player.seekPaused === 'function'
+        ? player.seekPaused(active.target)
+        : Promise.resolve(player.pause()).then(() => player.seek(active.target));
+      Promise.resolve(seek).then(() => {
+        if (pendingKeyboardSeek === active && active.generation === keyboardSeekGeneration) pendingKeyboardSeek = null;
+      }).catch(error => {
+        if (pendingKeyboardSeek === active && active.generation === keyboardSeekGeneration) pendingKeyboardSeek = null;
+        message(error);
+      });
+    }, delay);
+  }
+  function moveKeyboardTimeline(field, deltaSec) {
+    const duration = state.video.durationSec;
+    const timeline = field === 'range'
+      ? moveTimelineRange(state.timeline, duration, deltaSec)
+      : moveTimelineBoundary(state.timeline, duration, field, deltaSec);
+    const head = field === 'startSec' ? timeline.startSec : field === 'endSec' ? timeline.endSec : timeline.startSec;
+    const span = duration / (timeline.zoom || 1);
+    let scrollSec = timeline.scrollSec || 0;
+    if (head < scrollSec || head > scrollSec + span) scrollSec = head - span / 2;
+    state.timeline = normalizeTimeline({ ...timeline, playheadSec: head, scrollSec }, duration);
+    timelineView.set(copy(state.video), copy(state.timeline));
+    previewing = false;
+    pendingKeyboardSeek = { target: Math.min(head, Math.max(0, duration - 0.2)), generation: ++keyboardSeekGeneration };
+    clearTimeout(keyboardSeekTimer);
+    keyboardSeekTimer = undefined;
+    Promise.resolve(player?.pause?.()).catch(message);
+    scheduleKeyboardSeek();
+  }
   const download = attempt(async () => {
     if (!ready) return;
     const snapshot = copy(state);
@@ -780,7 +832,20 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
     if (event.type === 'keyup' && space && spaceHeld) {
       event.preventDefault(); event.stopPropagation(); spaceHeld = false; return;
     }
-    if (!ready || textTarget(event.target) || event.altKey || event.metaKey || event.isComposing) return;
+    if (event.metaKey || event.isComposing || textTarget(event.target)) return;
+    const timelineKey = event.code === 'KeyZ' || event.code === 'KeyX' || event.code === 'KeyC' || event.code === 'KeyV';
+    const rangeKey = !event.ctrlKey && event.altKey && (event.code === 'ArrowLeft' || event.code === 'ArrowRight');
+    if (!event.ctrlKey && ((timelineKey && !event.altKey) || rangeKey)) {
+      if (!ready) return;
+      event.preventDefault(); event.stopPropagation();
+      if (event.type === 'keyup') return;
+      const amount = event.shiftKey ? 10 : 1;
+      const delta = (event.code === 'KeyZ' || event.code === 'KeyC' || event.code === 'ArrowLeft' ? -1 : 1) * amount;
+      const field = rangeKey ? 'range' : event.code === 'KeyZ' || event.code === 'KeyX' ? 'startSec' : 'endSec';
+      moveKeyboardTimeline(field, delta);
+      return;
+    }
+    if (!ready || event.altKey) return;
     const key = event.key?.toLowerCase();
     if (key === 'm') {
       if (!previewReady || typeof player.toggleMute !== 'function' || event.ctrlKey || event.shiftKey) return;
@@ -796,6 +861,7 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
     event.stopPropagation();
     if (event.type === 'keyup') return;
     if (space) {
+      cancelKeyboardSeek();
       spaceHeld = true;
       previewing = false;
       if (!event.repeat && previewReady) Promise.resolve(player.togglePlay()).catch(message);
@@ -806,6 +872,7 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
     } else if (key === 'i' || key === 'o') {
       mark(key === 'i' ? 'startSec' : 'endSec');
     } else {
+      cancelKeyboardSeek();
       previewing = false;
       const duration = state.video.durationSec;
       const sec = Math.max(0, Math.min(duration, currentTime() + (key === 'arrowleft' ? -1 : 1) * (event.ctrlKey ? 1 : event.shiftKey ? 60 : 10)));
@@ -915,6 +982,7 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
     getState: () => copy(state),
     dispose() {
       disposed = true;
+      cancelKeyboardSeek();
       generation++;
       loading = false;
       buffering = false;

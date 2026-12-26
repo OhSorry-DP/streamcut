@@ -151,6 +151,36 @@ test('handle capture, threshold, drag clamping and cancellation never trigger se
   assert.deepEqual(seeks, []);
 });
 
+test('selection drag moves both boundaries, suppresses only its click, and clears canceled captures', () => {
+  const { nodes, view, changes, seeks } = fixture();
+  const selection = nodes.selection;
+  selection.emit('pointerdown', { clientX: 400 });
+  assert.equal(selection.hasPointerCapture(1), true);
+  selection.emit('pointermove', { clientX: 402 });
+  selection.emit('pointerup');
+  selection.emit('click', { clientX: 402 });
+  assert.deepEqual(seeks, [291]);
+  assert.equal(view.getState().startSec, 200);
+
+  selection.emit('pointerdown', { clientX: 400, pointerId: 2 });
+  selection.emit('pointermove', { clientX: 500, pointerId: 2 });
+  assert.equal(view.getState().startSec, 250);
+  assert.equal(view.getState().endSec, 850);
+  selection.emit('pointerup', { pointerId: 2 });
+  selection.emit('click', { clientX: 500 });
+  assert.deepEqual(seeks, [291]);
+  selection.emit('click', { clientX: 500 });
+  assert.deepEqual(seeks, [291, 340]);
+
+  selection.emit('pointerdown', { clientX: 500, pointerId: 3 });
+  selection.emit('pointermove', { clientX: 600, pointerId: 3 });
+  selection.emit('pointercancel', { pointerId: 3 });
+  assert.equal(selection.hasPointerCapture(3), false);
+  selection.emit('click', { clientX: 600 });
+  assert.deepEqual(seeks, [291, 340, 390]);
+  assert.ok(changes.length >= 2);
+});
+
 test('Ctrl wheel preserves cursor anchor and zoom input preserves the center anchor', () => {
   const { nodes, view, changes } = fixture();
   const scroll = nodes['timeline-scroll'];

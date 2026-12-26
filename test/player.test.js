@@ -120,3 +120,32 @@ test('non-numeric state starts playback before moving', async t => {
   await seeking;
   assert.deepEqual(mock.calls, [['play'], ['seek', 40, true]]);
 });
+
+test('seekPaused holds playback after CUED seek and releases intent after PAUSED confirmation', async t => {
+  const mock = await setup(t);
+  let done = false;
+  const seeking = mock.player.seekPaused(80).then(() => { done = true; });
+  await mock.flush();
+  assert.deepEqual(mock.calls, [['seek', 80, true], ['pause']]);
+  assert.equal(done, false);
+  mock.state(3);
+  assert.deepEqual(mock.calls, [['seek', 80, true], ['pause'], ['pause']]);
+  mock.state(2);
+  await seeking;
+  assert.equal(done, true);
+  await mock.player.togglePlay();
+  mock.state(1);
+  assert.equal(mock.calls.at(-1)[0], 'play');
+  const count = mock.calls.length;
+  mock.state(3);
+  assert.equal(mock.calls.length, count);
+});
+
+test('seekPaused applies immediately when already paused and ordinary play clears its intent', async t => {
+  const mock = await setup(t, 2);
+  await mock.player.seekPaused(30);
+  assert.deepEqual(mock.calls, [['seek', 30, true], ['pause']]);
+  await mock.player.togglePlay();
+  mock.state(3);
+  assert.equal(mock.calls.at(-1)[0], 'play');
+});

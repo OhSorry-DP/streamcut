@@ -628,7 +628,7 @@ async function keyboardFixture(t, loaded = true, previewLoaded = true, options =
     node.getBoundingClientRect = () => ({ left: 0, width: 600 });
   }
   let app, time = 20, playing = false, adds = 0;
-  const seeks = [], toggles = [], previews = [], pauses = [];
+  const seeks = [], toggles = [], previews = [], pauses = [], pausedSeeks = [];
   let resolveLoad;
   const view = createTimelineView(root, { onChange: state => app.onChange(state), onSeek: sec => app.onSeek(sec) });
   const localMuteCalls = [];
@@ -637,8 +637,9 @@ async function keyboardFixture(t, loaded = true, previewLoaded = true, options =
       async seekAndPlay(sec) { time = sec; playing = true; previews.push(['seek', sec], 'play'); },
       async pause() { playing = false; pauses.push('pause'); },
       async seek(sec) { time = sec; seeks.push(sec); },
+      async seekPaused(sec) { time = sec; pausedSeeks.push(sec); },
       async togglePlay() { playing = !playing; toggles.push(playing); }, destroy() {} },
-    localFactory: options.local ? (id, callbacks) => ({ async load(video) { await callbacks.prepare(video.videoId); if (!previewLoaded) await new Promise(resolve => { resolveLoad = resolve; }); }, async destroy() {}, async pause() {}, async seek() {}, async seekAndPlay() {}, getTime: () => time,
+    localFactory: options.local ? (id, callbacks) => ({ async load(video) { await callbacks.prepare(video.videoId); if (!previewLoaded) await new Promise(resolve => { resolveLoad = resolve; }); }, async destroy() {}, async pause() { pauses.push('local pause'); }, async seek(sec) { seeks.push(sec); }, async seekAndPlay() {}, getTime: () => time,
       ...(options.localMute ? { toggleMute() { localMuteCalls.push(true); } } : {}) }) : undefined,
     ytcut: { onQueueChanged() {}, async preparePreview() { return { ok: true, value: { path: '/preview/test.mp4' } }; }, async bootstrap() { return { ok: true, value: { settings: { alwaysUseLocalPlayer: !!options.local } } }; },
       async metadata(input) { return { ok: true, value: { requestId: input.requestId, video: snapshot().video } }; },
@@ -658,7 +659,7 @@ async function keyboardFixture(t, loaded = true, previewLoaded = true, options =
     await Promise.resolve();
     return event;
   };
-  return { doc, app, view, key, seeks, toggles, previews, pauses, handlers, localMuteCalls, resolveLoad: () => resolveLoad?.(), setTime: value => { time = value; },
+  return { doc, app, view, key, seeks, toggles, previews, pauses, pausedSeeks, handlers, localMuteCalls, resolveLoad: () => resolveLoad?.(), setTime: value => { time = value; },
     get adds() { return adds; } };
 }
 
@@ -1180,6 +1181,36 @@ test('open settings dialog leaves global shortcuts untouched and closing restore
   assert.equal((await f.key('O')).defaultPrevented, true);
   assert.equal((await f.key('P')).defaultPrevented, true);
   assert.equal(f.seeks.length, 1); assert.equal(f.toggles.length, 1); assert.ok(f.previews.length);
+});
+
+test('timeline shortcuts move boundaries and range while paused seeks keep the selected head', async t => {
+  const f = await keyboardFixture(t);
+  f.app.onChange({ ...f.app.getState().timeline, startSec: 10, endSec: 30, playheadSec: 20 });
+  const start = await f.key('x', { code: 'KeyX', repeat: true });
+  assert.equal(start.defaultPrevented, true);
+  assert.deepEqual([f.app.getState().timeline.startSec, f.app.getState().timeline.playheadSec], [11, 11]);
+  f.app.onTime(47);
+  assert.equal(f.app.getState().timeline.playheadSec, 11);
+  await f.key('c', { code: 'KeyC', shiftKey: true });
+  assert.deepEqual([f.app.getState().timeline.startSec, f.app.getState().timeline.endSec,
+    f.app.getState().timeline.playheadSec], [11, 20, 20]);
+  await f.key('ArrowRight', { code: 'ArrowRight', altKey: true });
+  assert.deepEqual([f.app.getState().timeline.startSec, f.app.getState().timeline.endSec,
+    f.app.getState().timeline.playheadSec], [12, 21, 12]);
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.deepEqual(f.pausedSeeks, [12]);
+  assert.ok(f.pauses.length >= 3);
+  assert.equal((await f.key('z', { code: 'KeyZ', ctrlKey: true })).defaultPrevented, undefined);
+  assert.equal((await f.key('ArrowLeft', { code: 'ArrowLeft', ctrlKey: true })).defaultPrevented, true);
+});
+
+test('local timeline shortcuts pause before using the existing seek path', async t => {
+  const f = await keyboardFixture(t, true, true, { local: true });
+  f.app.onChange({ ...f.app.getState().timeline, startSec: 10, endSec: 30 });
+  await f.key('x', { code: 'KeyX' });
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.ok(f.pauses.includes('local pause'));
+  assert.deepEqual(f.seeks, [11]);
 });
 
 test('fallback buffering reuses loading overlay and ignores callbacks from old video', async t => {

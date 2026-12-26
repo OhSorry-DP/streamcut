@@ -49,6 +49,9 @@ export function createPlayer(elementId, { onTime, onError } = {}) {
   let focusTimer;
   let iframe;
   let pendingSeek;
+  let pauseAfterSeek = false;
+  let pendingPausedSeek;
+  let pausedSeekGeneration = 0;
   const finishSeek = (move) => {
     const active = pendingSeek;
     if (!active) return;
@@ -118,6 +121,13 @@ export function createPlayer(elementId, { onTime, onError } = {}) {
         onAutoplayBlocked: reportError,
         onStateChange: (event) => {
           if (destroyed) return;
+          if (pauseAfterSeek && (event.data === YT.PlayerState.PLAYING || event.data === YT.PlayerState.BUFFERING)) {
+            player.pauseVideo();
+          } else if (pauseAfterSeek && pendingPausedSeek?.started && event.data === YT.PlayerState.PAUSED) {
+            pauseAfterSeek = false;
+            pendingPausedSeek?.resolve();
+            pendingPausedSeek = undefined;
+          }
           if (event.data === YT.PlayerState.PLAYING || event.data === YT.PlayerState.BUFFERING) finishSeek(true);
           const active = currentLoad;
           if (!active || active.token !== generation || event.target.getVideoData().video_id !== active.videoId) return;
@@ -148,6 +158,10 @@ export function createPlayer(elementId, { onTime, onError } = {}) {
   return {
     async load(videoId, timeSec = 0) {
       const token = ++generation;
+      pausedSeekGeneration++;
+      pauseAfterSeek = false;
+      pendingPausedSeek?.resolve();
+      pendingPausedSeek = undefined;
       finishSeek(false);
       if (currentLoad) currentLoad.reject(new Error('SUPERSEDED'));
       try {
@@ -168,6 +182,10 @@ export function createPlayer(elementId, { onTime, onError } = {}) {
       }
     },
     async seekAndPlay(sec) {
+      pausedSeekGeneration++;
+      pauseAfterSeek = false;
+      pendingPausedSeek?.resolve();
+      pendingPausedSeek = undefined;
       await apiReady;
       await ready;
       if (destroyed) return;
@@ -175,6 +193,10 @@ export function createPlayer(elementId, { onTime, onError } = {}) {
       player.playVideo();
     },
     async seek(sec) {
+      pausedSeekGeneration++;
+      pauseAfterSeek = false;
+      pendingPausedSeek?.resolve();
+      pendingPausedSeek = undefined;
       const token = generation;
       await apiReady;
       await ready;
@@ -198,12 +220,45 @@ export function createPlayer(elementId, { onTime, onError } = {}) {
       } catch {}
       return promise;
     },
+    async seekPaused(sec) {
+      finishSeek(false);
+      pendingPausedSeek?.resolve();
+      pauseAfterSeek = true;
+      let resolve;
+      const promise = new Promise(done => { resolve = done; });
+      const token = generation;
+      const seekToken = ++pausedSeekGeneration;
+      pendingPausedSeek = { resolve, started: false };
+      await apiReady;
+      await ready;
+      if (destroyed || token !== generation || seekToken !== pausedSeekGeneration || !pauseAfterSeek) { resolve(); return; }
+      try {
+        pendingPausedSeek.started = true;
+        player.seekTo(sec, true);
+        player.pauseVideo();
+        if (player.getPlayerState() === window.YT.PlayerState.PAUSED) {
+          pauseAfterSeek = false;
+          pendingPausedSeek = undefined;
+          resolve();
+        }
+      } catch (error) {
+        pauseAfterSeek = false;
+        pendingPausedSeek = undefined;
+        resolve();
+        throw error;
+      }
+      return promise;
+    },
     async pause() {
       await apiReady;
       await ready;
       if (!destroyed) player.pauseVideo();
     },
     async togglePlay() {
+      pausedSeekGeneration++;
+      pauseAfterSeek = false;
+      pendingPausedSeek?.resolve();
+      pendingPausedSeek = undefined;
       await apiReady;
       await ready;
       if (destroyed) return;
@@ -214,6 +269,10 @@ export function createPlayer(elementId, { onTime, onError } = {}) {
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      pausedSeekGeneration++;
+      pauseAfterSeek = false;
+      pendingPausedSeek?.resolve();
+      pendingPausedSeek = undefined;
       window.clearTimeout(focusTimer);
       window.removeEventListener('blur', reclaimFocus);
       document.removeEventListener('focusin', reclaimFocus);
