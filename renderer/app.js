@@ -14,6 +14,12 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
   const localAudioState = { volume: 1, muted: false };
   let state = { video: null, timeline: { startSec: 0, endSec: 0 }, cutMode: 'accurate', format: 'mp4', fileName: '' };
   let generation = 0;
+  let clipGeneration = 0, clipRequestId = null, clipRows = [], clipSelected = new Set(), clipBusy = false;
+  let clipLoadId = '';
+  let clipSaveFailed = false;
+  let activeClipId = null;
+  let rangeUnspecified = false;
+  let settingsLoaded = false;
   let revision = -1;
   let ready = false;
   let previewReady = false;
@@ -434,12 +440,226 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
     el('timeline-scroll').style.pointerEvents = ready ? '' : 'none';
     if (ready && state.video) timelineView.set(copy(state.video), copy(state.timeline));
   }
+  const lampInfo = lamp => ({ 1: ['FAILED', '#b9656c'], 2: ['A-CLEAR', '#b58be8'], 3: ['E-CLEAR', '#65d6a2'], 4: ['CLEAR', '#6fb4ff'], 5: ['H-CLEAR', '#ffffff'], 6: ['EXH-CLEAR', '#ffd54a'], 7: ['F-COMBO', '#6ff0ff'] })[lamp] || ['미상', '#888888'];
+  const clipRange = play => {
+    const raw = Number(el('plays-offset')?.value);
+    const offset = Number.isInteger(raw) ? raw : 0;
+    const duration = state.video?.durationSec || 0;
+    const start = play.startSec + offset;
+    const position = play.positionSec + offset;
+    return {
+      startSec: Math.max(0, Math.min(duration, start)),
+      endSec: play.stopped ? null : Math.max(0, Math.min(duration, play.endSec + offset)),
+      positionSec: Math.max(0, Math.min(duration, position)),
+      valid: play.stopped ? position >= 0 && start < duration : start < duration && play.endSec + offset > 0,
+    };
+  };
+  const validClip = play => clipRange(play).valid;
+  const clipTimeline = (range, duration, stopped = false) => {
+    const span = stopped ? 75 : range.endSec - range.startSec;
+    const zoom = Math.max(1, Math.min(64, duration / (span * 2.5)));
+    const startSec = stopped ? 0 : range.startSec;
+    const endSec = stopped ? duration : range.endSec;
+    const playheadSec = range.startSec;
+    const visible = duration / zoom;
+    const centerSec = stopped ? playheadSec : (range.startSec + range.endSec) / 2;
+    const scrollSec = Math.max(0, Math.min(duration - visible, centerSec - visible / 2));
+    return { startSec, endSec, zoom, scrollSec, playheadSec };
+  };
+  function renderClipFooter() {
+    const add = el('plays-add');
+    const count = [...clipSelected].filter(id => clipRows.some(play => play.id === id && !play.stopped && validClip(play))).length;
+    if (add) {
+      add.disabled = count === 0 || clipBusy;
+      add.textContent = clipBusy ? '추가 중…' : count ? `${count}판 다운로드 목록에 추가` : '판을 선택하세요';
+    }
+  }
+  function renderClips() {
+    const root = el('plays-list');
+    if (!root) return;
+    root.replaceChildren();
+    if (el('play-count')) el('play-count').textContent = String(clipRows.length);
+    const filter = el('plays-filter')?.value || 'all', sort = el('plays-sort')?.value || 'broadcast';
+    let rows = clipRows.filter(play => filter === 'clear' ? play.lamp >= 2 && play.lamp <= 7 : filter === 'failed' ? play.lamp === 1 : true);
+    const known = (a, b, field, direction = 1) => a[field] == null ? (b[field] == null ? 0 : 1) : b[field] == null ? -1 : (a[field] - b[field]) * direction;
+    const lampValue = play => play.lamp >= 1 && play.lamp <= 7 ? play.lamp : -1;
+    rows = [...rows].sort((a, b) => (sort === 'rate' ? known(a,b,'rate',-1) : sort === 'miss' ? known(a,b,'miss') : sort === 'lamp' ? (lampValue(b) - lampValue(a)) : 0) || a.positionSec - b.positionSec);
+    const display = value => value == null ? '–' : String(value);
+    for (const play of rows) {
+      const range = clipRange(play), valid = validClip(play), lamp = lampInfo(play.lamp);
+      const li = doc.createElement('li');
+      li.className = `play-row${activeClipId === play.id ? ' active' : ''}`;
+      li.tabIndex = valid ? 0 : -1;
+      li.setAttribute('aria-disabled', String(!valid));
+      li.setAttribute('data-play-id', play.id);
+      if (activeClipId === play.id) li.setAttribute('aria-current', 'true');
+      const strip = doc.createElement('span');
+      strip.className = 'play-lamp';
+      strip.style.setProperty('--lamp', lamp[1]);
+      const check = doc.createElement('input');
+      check.type = 'checkbox';
+      check.checked = clipSelected.has(play.id) && valid && !play.stopped;
+      check.disabled = !valid || play.stopped || clipBusy;
+      check.setAttribute('aria-label', `${play.title} 선택`);
+      check.addEventListener('click', event => event.stopPropagation()); check.addEventListener('change', () => {
+        if (check.checked) clipSelected.add(play.id);
+        else clipSelected.delete(play.id);
+        renderClipFooter();
+      });
+      const details = doc.createElement('span');
+      details.className = 'play-details';
+      const title = doc.createElement('strong');
+      title.textContent = play.title;
+      const meta = doc.createElement('span');
+      meta.className = 'play-sub';
+      meta.append(doc.createTextNode(`${formatTime(range.positionSec).slice(0, 8)}${play.stopped ? ' · 위치만' : ''} · ${play.difficulty} · `));
+      const lampName = doc.createElement('b');
+      lampName.textContent = lamp[0];
+      lampName.style.color = lamp[1];
+      meta.append(lampName);
+      details.append(title, meta);
+      const score = doc.createElement('span');
+      score.className = 'play-score';
+      score.textContent = `${play.rank}${play.rate == null ? '' : ` ${play.rate.toFixed(1)}%`}`;
+      const scoreDetail = doc.createElement('small');
+      scoreDetail.textContent = `EX ${display(play.ex)} · 미스 ${display(play.miss)}`;
+      score.append(scoreDetail);
+      li.append(strip, check, details, score);
+      const select = () => {
+        if (valid) chooseClip(play);
+      };
+      li.addEventListener('click', event => { if (event.target !== check) select(); });
+      li.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); select(); } });
+      root.append(li);
+      if (activeClipId === play.id) li.scrollIntoView?.({ block: 'nearest' });
+    }
+    if (el('plays-status')) {
+      if (clipSaveFailed) el('plays-status').textContent = 'INF ID를 저장하지 못했습니다.';
+      else if (clipRows.length && rows.length === 0) el('plays-status').textContent = '조건에 맞는 클립 후보가 없습니다.';
+      else if (el('plays-status').textContent === '조건에 맞는 클립 후보가 없습니다.') el('plays-status').textContent = '';
+    }
+    renderClipFooter();
+  }
+  function clearClips(status) {
+    ++clipGeneration;
+    if (clipRequestId) void ytcut.cancelPlayClips?.(clipRequestId);
+    clipRequestId = null;
+    clipRows = [];
+    clipSelected.clear();
+    activeClipId = null;
+    renderClips();
+    timelineView.setClips?.([], () => {});
+    if (el('plays-status')) el('plays-status').textContent = status || 'INF ID를 넣고 불러오면 이 방송에서 친 판이 여기에 나옵니다.';
+  }
+  function chooseClip(play) {
+    if (!ready || !validClip(play)) return;
+    const range = clipRange(play);
+    const duration = state.video.durationSec;
+    cancelKeyboardSeek();
+    previewing = false;
+    state.fileName = play.fileName;
+    rangeUnspecified = play.stopped;
+    activeClipId = play.id;
+    state.timeline = normalizeTimeline({ ...state.timeline, ...clipTimeline(range, duration, play.stopped) }, duration);
+    message(rangeUnspecified ? '구간을 먼저 잡아 주세요. I로 시작점, O로 끝점을 찍습니다.' : null);
+    renderEditor();
+    for (const row of el('plays-list')?.children || []) {
+      const active = row.getAttribute('aria-current') === 'true';
+      if (active) row.removeAttribute('aria-current');
+      row.classList?.remove('active');
+    }
+    const activeRow = [...(el('plays-list')?.children || [])].find(row => row.getAttribute('data-play-id') === play.id);
+    if (activeRow) {
+      activeRow.classList.add('active');
+      activeRow.setAttribute('aria-current', 'true');
+      activeRow.scrollIntoView?.({ block: 'nearest' });
+    }
+    pendingKeyboardSeek = { target: range.startSec, generation: ++keyboardSeekGeneration };
+    Promise.resolve(player?.pause?.()).catch(message);
+    scheduleKeyboardSeek(0);
+  }
+  async function requestClips(video, fixedId, loadGeneration, fixedClipGeneration) {
+    if (!fixedId || typeof ytcut.loadPlayClips !== 'function' || !el('plays-status')) return;
+    const requestId = crypto.randomUUID();
+    clipRequestId = requestId;
+    if (!clipSaveFailed) el('plays-status').textContent = '클립 후보를 불러오는 중…';
+    const result = await ytcut.loadPlayClips({ requestId, infId: fixedId, videoId: video.videoId });
+    if (disposed || loadGeneration !== generation || fixedClipGeneration !== clipGeneration || clipLoadId !== fixedId || clipRequestId !== requestId || (result?.ok && result.value?.requestId !== requestId)) return;
+    clipRequestId = null;
+    if (!result.ok) {
+      el('plays-status').textContent = result.error?.message || '플레이 기록을 불러오지 못했습니다.';
+      return;
+    }
+    clipRows = result.value.plays;
+    clipSelected.clear();
+    el('plays-status').textContent = clipSaveFailed
+      ? 'INF ID를 저장하지 못했습니다.'
+      : clipRows.length ? '' : '조회 범위 내 이 방송의 플레이 기록이 없습니다.';
+    renderClips();
+    refreshClipMarkers();
+  }
+  async function addSelectedClips() {
+    if (clipBusy || !ready) return;
+    const fixedGeneration = clipGeneration;
+    const fixedVideo = copy(state.video);
+    const fixedFormat = state.format;
+    const fixedCutMode = state.cutMode;
+    const selected = clipRows
+      .filter(play => clipSelected.has(play.id) && !play.stopped && validClip(play))
+      .sort((a, b) => a.positionSec - b.positionSec)
+      .map(play => {
+        const range = clipRange(play);
+        return {
+          id: play.id,
+          snapshot: {
+            video: copy(fixedVideo),
+            timeline: clipTimeline(range, fixedVideo.durationSec),
+            fileName: play.fileName,
+            format: fixedFormat,
+            cutMode: fixedCutMode,
+          },
+        };
+      });
+    clipBusy = true;
+    renderClips();
+    let succeeded = 0;
+    let failure = null;
+    try {
+      for (const item of selected) {
+        try {
+          unwrap(await ytcut.add({ snapshot: copy(item.snapshot) }));
+          succeeded++;
+          if (fixedGeneration === clipGeneration) clipSelected.delete(item.id);
+        } catch (error) {
+          failure = error;
+          break;
+        }
+      }
+    } finally {
+      clipBusy = false;
+      renderClips();
+      if (fixedGeneration === clipGeneration && el('plays-status')) {
+        el('plays-status').textContent = failure
+          ? `${succeeded}판 추가 후 중단: ${failure.message || failure}`
+          : `${succeeded}판을 다운로드 목록에 추가했습니다.`;
+      }
+    }
+  }
   async function edit(video, restored) {
     cancelKeyboardSeek();
     message(null);
     playerMessage(null);
     if (!restored) activeItemId = null;
     const requestId = ++generation;
+    clearClips();
+    const saveClipGeneration = clipGeneration;
+    const fixedInfId = restored ? '' : String(el('inf-id')?.value || '').trim();
+    clipLoadId = fixedInfId;
+    selectSideTab(!restored && fixedInfId ? 'plays' : 'queue');
+    clipSaveFailed = false;
+    rangeUnspecified = false;
+    activeClipId = null;
+    if (!restored && typeof ytcut.saveInfId === 'function') void ytcut.saveInfId(fixedInfId).then(result => { if (!result?.ok && requestId === generation && saveClipGeneration === clipGeneration) { clipSaveFailed = true; if (el('plays-status')) el('plays-status').textContent = 'INF ID를 저장하지 못했습니다.'; } }).catch(() => { if (requestId === generation && saveClipGeneration === clipGeneration) { clipSaveFailed = true; if (el('plays-status')) el('plays-status').textContent = 'INF ID를 저장하지 못했습니다.'; } });
     buffering = false;
     if (loadState) {
       if (loadState.owner) loadState.owner.active = false;
@@ -477,6 +697,15 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
       if (!restored) state.timeline.endSec = Number(metadata.durationSec) || 0;
       ready = true;
       renderEditor();
+      if (!restored && fixedInfId && Number.isFinite(metadata.releaseTimestamp) && metadata.releaseTimestamp > 0 && saveClipGeneration === clipGeneration && clipLoadId === fixedInfId) {
+        void requestClips(copy(metadata), fixedInfId, requestId, saveClipGeneration).catch(error => { if (requestId === generation && saveClipGeneration === clipGeneration && !clipSaveFailed && el('plays-status')) el('plays-status').textContent = error?.message || '플레이 기록을 불러오지 못했습니다.'; });
+        selectSideTab('plays');
+      } else if (!restored && fixedInfId && saveClipGeneration === clipGeneration && clipLoadId === fixedInfId) {
+        el('plays-status').textContent = '방송 시작 시각이 없어 클립 후보를 만들 수 없습니다.';
+        selectSideTab('plays');
+      } else if (!fixedInfId || restored) {
+        selectSideTab('queue');
+      }
       // 메타데이터 성공 후에는 미리보기 실패와 무관하게 숫자 편집을 허용한다.
       void startPreview(load, load.always ? 'local' : 'youtube');
     } catch (error) {
@@ -725,7 +954,17 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
   }
   // Subscribe before invoking bootstrap so a late bootstrap cannot undo a push.
   const unsubscribe = ytcut.onQueueChanged(apply);
-  const onChange = timeline => { if (ready) state.timeline = copy(timeline); };
+  function clearUnspecifiedForRangeChange(nextTimeline) {
+    if (rangeUnspecified && (nextTimeline.startSec !== state.timeline.startSec || nextTimeline.endSec !== state.timeline.endSec)) {
+      rangeUnspecified = false;
+      message(null);
+    }
+  }
+  const onChange = timeline => {
+    if (!ready) return;
+    clearUnspecifiedForRangeChange(timeline);
+    state.timeline = copy(timeline);
+  };
   const onTime = seconds => {
     if (!ready || !previewReady) return;
     if (pendingKeyboardSeek) return;
@@ -748,6 +987,10 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
   };
   const currentTime = () => Math.min(state.video.durationSec, Math.max(0, Number(player.getTime()) || 0));
   const preview = () => {
+    if (rangeUnspecified) {
+      message('구간을 먼저 잡아 주세요. I로 시작점, O로 끝점을 찍습니다.');
+      return;
+    }
     if (!ready || !previewReady) return;
     cancelKeyboardSeek();
     previewing = true;
@@ -760,13 +1003,16 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
   };
   const mark = field => {
     if (!ready || !previewReady) return;
-    const sec = currentTime();
+    const sec = pendingKeyboardSeek?.target ?? currentTime();
     if (field === 'startSec' ? sec >= state.timeline.endSec : sec <= state.timeline.startSec) {
       message(field === 'startSec' ? '시작은 끝보다 앞이어야 합니다' : '끝은 시작보다 뒤여야 합니다');
       return;
     }
-    state.timeline = normalizeTimeline({ ...state.timeline, [field]: sec }, state.video.durationSec);
-    message(null);
+    const timeline = normalizeTimeline({ ...state.timeline, [field]: sec }, state.video.durationSec);
+    const changed = timeline[field] !== state.timeline[field];
+    if (changed) clearUnspecifiedForRangeChange(timeline);
+    state.timeline = timeline;
+    if (changed) message(null);
     timelineView.set(copy(state.video), copy(state.timeline));
   };
   const textTarget = target => {
@@ -809,7 +1055,9 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
     const span = duration / (timeline.zoom || 1);
     let scrollSec = timeline.scrollSec || 0;
     if (head < scrollSec || head > scrollSec + span) scrollSec = head - span / 2;
-    state.timeline = normalizeTimeline({ ...timeline, playheadSec: head, scrollSec }, duration);
+    const nextTimeline = normalizeTimeline({ ...timeline, playheadSec: head, scrollSec }, duration);
+    clearUnspecifiedForRangeChange(nextTimeline);
+    state.timeline = nextTimeline;
     timelineView.set(copy(state.video), copy(state.timeline));
     previewing = false;
     pendingKeyboardSeek = { target: Math.min(head, Math.max(0, duration - 0.2)), generation: ++keyboardSeekGeneration };
@@ -819,6 +1067,10 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
     scheduleKeyboardSeek();
   }
   const download = attempt(async () => {
+    if (rangeUnspecified) {
+      message('구간을 먼저 잡아 주세요. I로 시작점, O로 끝점을 찍습니다.');
+      return;
+    }
     if (!ready) return;
     const snapshot = copy(state);
     snapshot.fileName = state.fileName || '';
@@ -833,6 +1085,9 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
       event.preventDefault(); event.stopPropagation(); spaceHeld = false; return;
     }
     if (event.metaKey || event.isComposing || textTarget(event.target)) return;
+    // 후보 행을 고른 뒤에도 단축키는 먹어야 하므로, 사이드바 컨트롤이 직접 쓰는 키만 넘긴다.
+    if (event.target?.closest?.('.side-tabs') && !event.altKey && (space || event.key === 'ArrowLeft' || event.key === 'ArrowRight')) return;
+    if (space && event.target?.closest?.('#panel-plays input, #panel-plays button')) return;
     const timelineKey = event.code === 'KeyZ' || event.code === 'KeyX' || event.code === 'KeyC' || event.code === 'KeyV';
     const rangeKey = !event.ctrlKey && event.altKey && (event.code === 'ArrowLeft' || event.code === 'ArrowRight');
     if (!event.ctrlKey && ((timelineKey && !event.altKey) || rangeKey)) {
@@ -893,7 +1148,36 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
   listen('mark-start-button', 'click', () => mark('startSec'));
   listen('mark-end-button', 'click', () => mark('endSec'));
   listen('preview-button', 'click', preview);
-  listen('load-button', 'click', () => { void edit({ url: el('url-input').value }); });
+  // 저장된 INF ID가 입력칸에 채워지기 전에 불러오면 빈 값이 저장되므로 설정을 읽을 때까지 기다린다.
+  listen('load-button', 'click', () => {
+    if (settingsLoaded) { void edit({ url: el('url-input').value }); return; }
+    loadingLabel('영상 불러오는 중…');
+    loading = true;
+    renderLoading();
+    void bootstrapped.then(() => { if (!disposed) void edit({ url: el('url-input').value }); });
+  });
+  listen('inf-id', 'input', event => {
+    clipLoadId = String(event.target.value || '').trim();
+    clearClips();
+  });
+  const refreshClipMarkers = () => {
+    const markers = clipRows
+      .filter(validClip)
+      .map(play => ({ ...play, ...clipRange(play), color: lampInfo(play.lamp)[1] }));
+    timelineView.setClips?.(markers, clip => {
+      chooseClip(clipRows.find(play => play.id === clip.id));
+    });
+  };
+  listen('plays-filter', 'change', renderClips);
+  listen('plays-sort', 'change', renderClips);
+  listen('plays-offset', 'input', () => {
+    for (const play of clipRows) {
+      if (!validClip(play)) clipSelected.delete(play.id);
+    }
+    renderClips();
+    refreshClipMarkers();
+  });
+  listen('plays-add', 'click', addSelectedClips);
   listen('editor-format', 'change', event => { state.format = event.target.value; });
   listen('editor-cut-mode', 'change', event => { state.cutMode = event.target.value; });
   listen('file-name-input', 'input', event => { state.fileName = event.target.value; });
@@ -939,6 +1223,16 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
       if (focus && i === index) tab.focus();
     });
   }
+  function selectSideTab(name, focus = false) {
+    for (const [key, panel] of [['plays', 'panel-plays'], ['queue', 'panel-queue']]) {
+      const tab = el(`tab-${key}`), pane = el(panel); if (!tab || !pane) continue;
+      const selected = key === name; tab.setAttribute('aria-selected', String(selected)); tab.tabIndex = selected ? 0 : -1; pane.hidden = !selected; if (selected && focus) tab.focus();
+    }
+  }
+  for (const [key, index] of [['plays', 0], ['queue', 1]]) {
+    listen(`tab-${key}`, 'click', () => selectSideTab(key));
+    listen(`tab-${key}`, 'keydown', event => { const next = { ArrowLeft: index ? 'plays' : 'queue', ArrowRight: index ? 'plays' : 'queue', Home: 'plays', End: 'queue' }[event.key]; if (next) { event.preventDefault(); selectSideTab(next, true); } else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectSideTab(key); } });
+  }
   function closeSettings() {
     if (el('settings-dialog')?.open) el('settings-dialog').close();
   }
@@ -971,7 +1265,10 @@ export function createApp({ player, timelineView, ytcut, document: doc, youtubeF
   }));
   renderEditor();
   renderLoading();
-  const bootstrapped = Promise.resolve().then(() => ytcut.bootstrap()).then(unwrap).then(apply).catch(message);
+  const bootstrapped = Promise.resolve().then(() => ytcut.bootstrap()).then(unwrap).then(value => {
+    apply(value);
+    if (el('inf-id') && !el('inf-id').value) el('inf-id').value = value?.settings?.infId ?? '';
+  }).catch(message).finally(() => { settingsLoaded = true; });
   if (toolsEnabled) bootstrapped.then(() => {
     if (disposed) return;
     const pushes = toolsPushes;

@@ -20,6 +20,7 @@
       <div class="load-controls">
         <label for="url-input">YouTube URL</label>
         <input id="url-input" type="text" inputmode="url" autocomplete="url" placeholder="YouTube 동영상 URL을 입력하세요">
+        <label for="inf-id">INF ID</label><input id="inf-id" type="text" autocomplete="off" placeholder="선택 입력">
         <button id="load-button" type="button" class="primary">불러오기</button>
       </div>
       <p id="app-error" role="alert" aria-live="polite"></p>
@@ -43,6 +44,7 @@
                 <button id="end-handle" type="button" aria-label="끝점 이동" disabled></button>
               </div>
               <div id="playhead" aria-hidden="true"></div>
+              <div id="clip-markers" aria-label="클립 후보"></div>
             </div>
           </div>
           <div class="time-controls">
@@ -60,10 +62,27 @@
         </div>
       </section>
     </div>
-    <aside class="sidebar" aria-labelledby="queue-heading">
-      <div class="queue-heading"><h2 id="queue-heading">다운로드 대기열</h2><span id="queue-count" class="count-badge" aria-label="대기열 항목 수">0</span></div>
-      <p id="queue-empty">아직 다운로드 항목이 없습니다.<br>동영상을 불러와 구간을 선택하세요.</p>
-      <ul id="queue-list" aria-live="polite"></ul>
+    <aside class="sidebar" aria-label="사이드바">
+      <div class="side-tabs" role="tablist" aria-label="사이드바">
+        <button id="tab-plays" type="button" role="tab" aria-controls="panel-plays" aria-selected="false" tabindex="-1">클립 후보 <span id="play-count" class="count-badge">0</span></button>
+        <button id="tab-queue" type="button" role="tab" aria-controls="panel-queue" aria-selected="true" tabindex="0">다운로드 목록 <span id="queue-count" class="count-badge" aria-label="대기열 항목 수">0</span></button>
+      </div>
+      <section id="panel-plays" role="tabpanel" aria-labelledby="tab-plays" hidden>
+        <div class="plays-controls">
+          <select id="plays-sort" aria-label="정렬"><option value="broadcast">방송 순서</option><option value="rate">스코어 높은 순</option><option value="miss">미스 적은 순</option><option value="lamp">램프 높은 순</option></select>
+          <select id="plays-filter" aria-label="램프"><option value="all">모든 램프</option><option value="clear">클리어만</option><option value="failed">FAILED만</option></select>
+        </div>
+        <p id="plays-status" role="status" aria-live="polite">INF ID를 넣고 불러오면 이 방송에서 친 판이 여기에 나옵니다.</p>
+        <ul id="plays-list"></ul>
+        <div class="plays-footer">
+          <label for="plays-offset">시간 보정 <input id="plays-offset" type="number" step="1" value="0"> 초</label>
+          <button id="plays-add" type="button" class="primary" disabled>판을 선택하세요</button>
+        </div>
+      </section>
+      <section id="panel-queue" role="tabpanel" aria-labelledby="tab-queue">
+        <p id="queue-empty">아직 다운로드 항목이 없습니다.<br>동영상을 불러와 구간을 선택하세요.</p>
+        <ul id="queue-list" aria-live="polite"></ul>
+      </section>
     </aside>
   </main>
   <dialog id="settings-dialog" aria-labelledby="settings-heading">

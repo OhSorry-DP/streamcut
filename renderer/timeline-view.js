@@ -9,10 +9,10 @@ export function createTimelineView(root, { onChange = () => {}, onSeek = () => {
     return node;
   };
   const scroll = find('timeline-scroll'), content = find('timeline-content');
-  const ticks = find('timeline-ticks'), selection = find('selection'), playhead = find('playhead');
+  const ticks = find('timeline-ticks'), selection = find('selection'), playhead = find('playhead'), markers = root.querySelector('#clip-markers');
   const start = find('start-handle'), end = find('end-handle');
   const startInput = find('start-input'), endInput = find('end-input'), zoomInput = find('zoom-input');
-  let state = null, duration = 0, pointer = null, destroyed = false, expectedScroll = null;
+  let state = null, duration = 0, pointer = null, destroyed = false, expectedScroll = null, clips = [], markerEntries = [], onClipSelect = () => {};
   let suppressClick = false;
   const listeners = [];
   const width = () => Math.max(1, scroll.clientWidth || scroll.getBoundingClientRect().width);
@@ -28,6 +28,12 @@ export function createTimelineView(root, { onChange = () => {}, onSeek = () => {
     selection.style.left = pixel(state.startSec) + 'px';
     selection.style.width = pixel(state.endSec - state.startSec) + 'px';
     playhead.style.left = pixel(state.playheadSec) + 'px';
+    for (const entry of markerEntries) {
+      const { clip, button } = entry;
+      button.style.left = pixel(clip.startSec) + 'px';
+      button.style.width = clip.stopped ? '2px' : Math.max(2, pixel(clip.endSec - clip.startSec)) + 'px';
+      button.style.background = clip.color;
+    }
     startInput.value = formatTime(state.startSec);
     endInput.value = formatTime(state.endSec);
     zoomInput.value = String(state.zoom);
@@ -166,6 +172,29 @@ export function createTimelineView(root, { onChange = () => {}, onSeek = () => {
       render();
     },
     getState: () => copy(state),
+    setClips(value, select = () => {}) {
+      clips = Array.isArray(value) ? value : [];
+      onClipSelect = select;
+      markerEntries = [];
+      markers?.replaceChildren();
+      if (markers) {
+        for (const clip of clips) {
+          const button = doc.createElement('button');
+          button.type = 'button';
+          button.className = 'clip-marker';
+          button.title = `${clip.title} 선택`;
+          button.setAttribute('aria-label', `${clip.title} 선택`);
+          button.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            onClipSelect(clip);
+          });
+          markers.append(button);
+          markerEntries.push({ clip, button });
+        }
+      }
+      render();
+    },
     destroy() {
       if (destroyed) return;
       destroyed = true;

@@ -20,6 +20,7 @@ import { createYtdlpUpdater, createManagedTool } from './lib/ytdlp-updater.js';
 import { createFfmpegDescriptor } from './lib/ffmpeg-tool.js';
 import { safeToolError } from './lib/tool-errors.js';
 import { createPreviewStream } from './lib/preview-stream.js';
+import { loadPlayClips } from './lib/play-clips.js';
 
 const { autoUpdater } = updaterPkg;
 
@@ -135,6 +136,13 @@ function reconcileTools() {
   return readinessOperation;
 }
 const metadataCache = new Map();
+const clipRequests = new Map();
+let settingsSaveQueue = Promise.resolve();
+function serializeSettingsSave(operation) {
+  const result = settingsSaveQueue.then(operation);
+  settingsSaveQueue = result.catch(() => {});
+  return result;
+}
 
 function invalid(code, message) {
   const error = new Error(message);
@@ -273,8 +281,11 @@ function installIPC() {
     }
     return { settings: structuredClone(settings), items: jobs.list(), revision: jobs.revision, tools, toolStates: toolStates() };
   });
-  handle('settings:save', async input => {
+  handle('settings:save', input => serializeSettingsSave(async () => {
+    const latest = settings;
     const next = await validateSettings(input);
+    if (Object.hasOwn(latest, 'infId')) next.infId = latest.infId;
+    else delete next.infId;
     await jobs.saveSettings(next);
     settings = next;
     await ytdlpUpdater.refreshSettings();
@@ -282,6 +293,63 @@ function installIPC() {
     publishTools();
     await reconcileTools();
     return structuredClone(settings);
+  }));
+  handle('settings:save-inf-id', input => serializeSettingsSave(async () => {
+    if (!record(input) || typeof input.infId !== 'string' || !/^[A-Za-z0-9]{0,64}$/.test(input.infId.trim())) {
+      throw invalid('INVALID_INF_ID', 'INF ID는 영문과 숫자 1~64자로 입력하세요.');
+    }
+    const next = { ...settings, infId: input.infId.trim() };
+    await jobs.saveSettings(next);
+    settings = next;
+    return { infId: settings.infId };
+  }));
+  handle('clips:load', async input => {
+    const validRequestId = typeof input?.requestId === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.requestId);
+    if (!record(input) || !validRequestId || typeof input.videoId !== 'string') {
+      throw invalid('INVALID_REQUEST', '요청이 올바르지 않습니다.');
+    }
+    const infId = typeof input.infId === 'string' ? input.infId.trim() : '';
+    if (!/^[A-Za-z0-9]{1,64}$/.test(infId)) {
+      throw invalid('INVALID_INF_ID', 'INF ID는 영문과 숫자 1~64자로 입력하세요.');
+    }
+    const video = metadataCache.get(input.videoId);
+    if (!video) {
+      throw invalid('CLIPS_VIDEO', '영상을 다시 불러와 주세요.');
+    }
+    if (!(Number.isFinite(video.releaseTimestamp) && video.releaseTimestamp > 0)) {
+      throw invalid('CLIPS_NO_START', '방송 시작 시각이 없어 클립 후보를 만들 수 없습니다.');
+    }
+    clipRequests.get(input.requestId)?.abort();
+    const controller = new AbortController();
+    clipRequests.set(input.requestId, controller);
+    try {
+      const result = await loadPlayClips({
+        infId,
+        releaseTimestamp: video.releaseTimestamp,
+        videoDurationSec: video.durationSec,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) {
+        throw invalid('ABORTED', '후보 조회가 취소되었습니다.');
+      }
+      return { requestId: input.requestId, plays: result.plays };
+    } catch (error) {
+      if (error.code === 'ABORTED') {
+        throw invalid('ABORTED', '후보 조회가 취소되었습니다.');
+      }
+      throw invalid('PLAYS_FAILED', '플레이 기록을 불러오지 못했습니다.');
+    } finally {
+      if (clipRequests.get(input.requestId) === controller) clipRequests.delete(input.requestId);
+    }
+  });
+  handle('clips:cancel', input => {
+    if (!record(input) || typeof input.requestId !== 'string') {
+      throw invalid('INVALID_REQUEST', '요청이 올바르지 않습니다.');
+    }
+    const controller = clipRequests.get(input.requestId);
+    if (controller) controller.abort();
+    return { cancelled: !!controller };
   });
   handle('video:metadata', async input => {
     let normalized;
@@ -469,6 +537,8 @@ function shutdown() {
   ffmpegUpdater?.stop();
   preview.close();
   shutdownPromise = (async () => {
+    for (const controller of clipRequests.values()) controller.abort();
+    clipRequests.clear();
     await jobs?.shutdown(); // shutdown includes the store flush.
     await server?.close();
   })();

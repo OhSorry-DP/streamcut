@@ -274,7 +274,9 @@ export function createLocalPlayer(containerId, { prepare, onTime, onError, onBuf
     if (covering(video.buffered, alignedTime) < 0) {
       // SourceBuffer와 video의 A/V 교집합 차이만 0.1초까지 허용한다.
       const r = s.request;
-      const first = Array.from({ length: video.buffered.length }, (_, i) => video.buffered.start(i)).find(start => start >= r?.start);
+      // 요청 전부터 있던 구간은 이번 요청의 결과가 아니므로 빈틈 판정에서 뺀다(1초 앞으로 옮길 때 바로 뒤 구간을 오인했다).
+      const first = Array.from({ length: video.buffered.length }, (_, i) => video.buffered.start(i))
+        .find(start => start >= r?.start && !r.known.some(range => range.start <= start && start < range.end));
       if (r?.purpose === 'seek' && r.mediaAppended && desired === r.target && first !== undefined && first > alignedTime) {
         const gap = first - alignedTime;
         if (gap > 0.1) { void recover(s); return; }
@@ -467,6 +469,7 @@ export function createLocalPlayer(containerId, { prepare, onTime, onError, onBuf
     }
     const start = purpose === 'refill' ? Math.min(duration, Math.floor(sec * 1000) / 1000) : Number(clamp(sec).toFixed(3));
     const r = { id: ++requestId, target: clamp(sec), start, bufferEnd: sec, purpose, controller: new AbortController() };
+    r.known = Array.from({ length: video.buffered.length }, (_, i) => ({ start: video.buffered.start(i), end: video.buffered.end(i) }));
     s.request = r; s.assigned = undefined;
     if (purpose === 'seek') { armReadiness(s); startBuffering(); }
     void consume(s, r).finally(() => clearTimeout(r.timer));

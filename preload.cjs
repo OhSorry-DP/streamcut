@@ -28,6 +28,9 @@ if (process.isMainFrame !== false) {
   contextBridge.exposeInMainWorld('ytcut', Object.freeze({
     bootstrap: () => ipcRenderer.invoke('app:bootstrap', {}),
     metadata: (payload) => ipcRenderer.invoke('video:metadata', payload),
+    saveInfId: infId => ipcRenderer.invoke('settings:save-inf-id', { infId }),
+    loadPlayClips: payload => ipcRenderer.invoke('clips:load', payload),
+    cancelPlayClips: requestId => ipcRenderer.invoke('clips:cancel', { requestId }),
     preparePreview: (videoId, previewResolution) => ipcRenderer.invoke('preview:prepare', { videoId, previewResolution }),
     add: (payload) => ipcRenderer.invoke('queue:add', payload),
     rename: (id, fileName) => ipcRenderer.invoke('queue:rename', { id, fileName }),

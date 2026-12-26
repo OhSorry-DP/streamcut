@@ -1586,6 +1586,16 @@ test('P main settings migrate once, persist 360 false, reject invalid values wit
   assert.equal((await f.store.load()).document.schemaVersion, 1);
 });
 
+test('P 일반 설정 저장은 최신 INF ID를 보존한다', async t => {
+  const f = await fixture(t);
+  const h = await mainHarness(f.jobs, { settings: f.jobs.getSettings() });
+  await h.context.migrate();
+  assert.equal((await h.handlers.get('settings:save-inf-id')(h.event(), { infId: 'C123456789' })).ok, true);
+  const next = { ...h.context.readSettings(), previewResolution: 360, infId: 'ignored' };
+  assert.equal((await h.handlers.get('settings:save')(h.event(), next)).ok, true);
+  assert.equal(h.context.readSettings().infId, 'C123456789');
+});
+
 test('P stored invalid preview values reject migration without saving missing fields', async () => {
   for (const field of ['previewResolution', 'alwaysUseLocalPlayer']) {
     let writes = 0;
