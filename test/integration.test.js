@@ -12,7 +12,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { getLegacyUserDataPath } from '../lib/updater.js';
 import { parseInfIds } from '../lib/play-clips.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { safeToolError } from '../lib/tool-errors.js';
+import { safeToolError, redactToolText } from '../lib/tool-errors.js';
 import { createStore } from '../lib/store.js';
 import { createRunner } from '../lib/runner.js';
 import { createJobs } from '../lib/jobs.js';
@@ -94,13 +94,16 @@ class RendererNode {
     showModal() { this.open = true; this.modalCalls++; }
     close() { this.open = false; void this.emit('close'); }
     getBoundingClientRect() { return { left: 10, right: 730, top: 10, bottom: 470 }; }
-    value = ''; disabled = false; style = {}; children = []; listeners = new Map();
+    value = ''; disabled = false; className = ''; style = { setProperty(name, value) { this[name] = value; } }; children = []; listeners = new Map();
+    classList = { add: name => { if (!this.className.split(/\s+/).includes(name)) this.className = `${this.className} ${name}`.trim(); },
+      remove: name => { this.className = this.className.split(/\s+/).filter(value => value && value !== name).join(' '); } };
     attributes = new Map();
     setAttribute(name, value) { this.attributes.set(name, value); }
     getAttribute(name) { return this.attributes.get(name); }
+    removeAttribute(name) { this.attributes.delete(name); }
     addEventListener(name, fn) { this.listeners.set(name, fn); }
     removeEventListener(name) { this.listeners.delete(name); }
-    append(node) { this.insertBefore(node, null); }
+    append(...nodes) { for (const node of nodes) this.insertBefore(node, null); }
     removeChild(node) { const index = this.children.indexOf(node); assert.ok(index >= 0); this.children.splice(index, 1); node.parent = null; return node; }
     insertBefore(node, before) {
       if (node === before) return;
@@ -129,6 +132,7 @@ function rendererDocument() {
       return nodes.get(id);
     },
     createElement(name) { const node = new RendererNode(); node.ownerDocument = doc; node.tagName = name.toUpperCase(); return node; },
+    createTextNode(text) { const node = doc.createElement('span'); node.textContent = text; return node; },
     createElementNS(namespace, name) { const node = doc.createElement(name); node.namespaceURI = namespace; node.tagName = name; return node; } };
   return doc;
 }
@@ -552,7 +556,7 @@ test('loading persists through metadata and restores queue status only after pla
   assert.equal(f.doc.getElementById('preview-button').disabled, true);
   f.loads[0].resolve(); await f.settle();
   f.assertLoading(0, false);
-  assert.equal(f.row(0).children[1].children[1].textContent, '대기');
+  assert.equal(f.row(0).children[1].children[1].textContent, '대기 중');
   assert.equal(f.doc.getElementById('preview-button').disabled, false);
 });
 
@@ -565,7 +569,7 @@ test('metadata and player errors both hide loading and retain the error message'
     await f.settle();
     f.assertLoading(0, false);
     assert.equal(f.doc.getElementById('app-error').textContent, stage + ' failed');
-    assert.equal(f.row(0).children[1].children[1].textContent, '대기');
+    assert.equal(f.row(0).children[1].children[1].textContent, '대기 중');
   }
 });
 
@@ -593,11 +597,12 @@ test('queue push preserves loading row and completion restores the latest pushed
   const f = await loadingFixture(t);
   await f.row(0).emit('click');
   f.push({ revision: 2, items: [{ ...f.items[0], status: 'completed' }, f.items[1]] });
-  f.assertLoading(0, true);
-  assert.equal(f.row(0).children[1].children[1].children[1].textContent, '불러오는 중');
+  // 끝난 항목은 대기 항목 아래로 내려간다.
+  f.assertLoading(1, true);
+  assert.equal(f.row(1).children[1].children[1].children[1].textContent, '불러오는 중');
   await f.metadata(0); f.loads[0].resolve(); await f.settle();
-  f.assertLoading(0, false);
-  assert.equal(f.row(0).children[1].children[1].textContent, '완료');
+  f.assertLoading(1, false);
+  assert.equal(f.row(1).children[1].children[1].textContent, '완료');
 });
 
 test('same queue row replaces its request and URL load has no loading queue row', async t => {
@@ -1047,7 +1052,7 @@ test('queue renders newest first without mutating storage order and restores the
     player: { async load() {}, destroy() {} }, timelineView: { set() {}, destroy() {} },
   });
   t.after(() => app.dispose()); await app.bootstrapped;
-  const old = { id: 'old', status: 'waiting', createdAt: '2026-10-09T00:00:00Z', snapshot: snapshot() };
+  const old = { id: 'old', status: 'completed', createdAt: '2026-10-09T00:00:00Z', snapshot: snapshot() };
   const newest = { id: 'new', status: 'completed', createdAt: '2026-10-10T00:00:00Z', snapshot: snapshot('mp4') };
   newest.snapshot.timeline = { startSec: 4, endSec: 20, zoom: 8, scrollSec: 3, playheadSec: 7 };
   newest.snapshot.cutMode = 'fast'; newest.snapshot.video.title = 'Newest'; old.snapshot.video.title = 'Oldest';
@@ -1065,6 +1070,95 @@ test('queue renders newest first without mutating storage order and restores the
   assert.equal(root.children[0].children[0].textContent, 'Fresh');
   await root.children[2].emit('keydown', { key: 'Enter' });
   assert.match(root.children[2].className, /active/); assert.doesNotMatch(root.children[1].className, /active/);
+  const queued = ['running', 'waiting', 'waiting'].map((status, index) => ({ ...fresh, id: `q${index}`, status, createdAt: `2026-10-12T00:00:0${index}Z`, snapshot: { ...snapshot(), video: { ...snapshot().video, title: `순서 ${index}` } } }));
+  push({ revision: 3, items: [...items, ...queued] });
+  assert.deepEqual(root.children.map(row => row.children[0].textContent), ['순서 0', '순서 1', '순서 2', 'Newest', 'Oldest']);
+});
+
+test('clip edits follow candidate identity, reset on reload and snapshot completed position-only edits', async t => {
+  const doc = rendererDocument();
+  const keyHandlers = new Map();
+  doc.addEventListener = (name, fn) => keyHandlers.set(name, fn);
+  doc.removeEventListener = name => keyHandlers.delete(name);
+  doc.getElementById('inf-id').value = 'C200074777849';
+  const plays = [
+    { id: 'regular-a', title: '일반 A', startSec: 10, endSec: 20, positionSec: 15, stopped: false, fileName: 'A', difficulty: 'ANOTHER 10', rank: 'AAA', rate: 90, ex: 1000, miss: 2, lamp: 4 },
+    { id: 'regular-b', title: '일반 B', startSec: 25, endSec: 40, positionSec: 30, stopped: false, fileName: 'B', difficulty: 'ANOTHER 11', rank: 'AAA', rate: 90, ex: 1000, miss: 2, lamp: 4 },
+    { id: 'i-only', title: 'I 판', startSec: 0, endSec: null, positionSec: 0, stopped: true, fileName: 'I', difficulty: 'ANOTHER 10', rank: 'AAA', rate: 90, ex: 1000, miss: 2, lamp: 4 },
+    { id: 'o-only', title: 'O 판', startSec: 12, endSec: null, positionSec: 12, stopped: true, fileName: 'O', difficulty: 'ANOTHER 10', rank: 'AAA', rate: 90, ex: 1000, miss: 2, lamp: 4 },
+  ];
+  const added = []; let playerTime = 0;
+  const app = createApp({ document: doc,
+    ytcut: { onQueueChanged() {}, async bootstrap() { return { ok: true, value: { settings: { alwaysUseLocalPlayer: false } } }; },
+      async metadata(input) { return { ok: true, value: { requestId: input.requestId, video: { ...snapshot().video, releaseTimestamp: 1 } } }; },
+      async loadPlayClips(input) { return { ok: true, value: { requestId: input.requestId, plays: structuredClone(plays), failedIds: [] } }; },
+      async add(input) { added.push(structuredClone(input.snapshot)); return { ok: true, value: {} }; } },
+    player: { async load() {}, getTime() { return playerTime; }, async pause() {}, async seekPaused() {}, async seek() {}, async seekAndPlay() {}, destroy() {} },
+    youtubeFactory: () => ({ async load() {}, getTime() { return playerTime; }, async pause() {}, async seekPaused() {}, async seek() {}, async seekAndPlay() {}, destroy() {} }),
+    timelineView: { set() {}, setClips() {}, destroy() {} },
+  });
+  t.after(() => app.dispose());
+  await app.bootstrapped; await app.edit(snapshot().video);
+  await until(() => doc.getElementById('plays-list').children.length === plays.length);
+  await until(() => !doc.getElementById('preview-button').disabled);
+  const row = id => [...doc.getElementById('plays-list').children].find(value => value.getAttribute('data-play-id') === id);
+  await row('regular-a').emit('click');
+  const initial = app.getState().timeline;
+  app.onChange({ ...initial, startSec: 11, endSec: 20 }, 'startSec');
+  doc.getElementById('file-name-input').value = '직접 이름';
+  await doc.getElementById('file-name-input').emit('input');
+  await row('regular-b').emit('click');
+  await row('regular-a').emit('click');
+  assert.equal(app.getState().timeline.startSec, 11);
+  assert.equal(doc.getElementById('file-name-input').value, '직접 이름');
+  await row('regular-a').children.find(node => node.className === 'play-extra').children[1].children[0].emit('click');
+  assert.equal(app.getState().timeline.startSec, 10);
+  assert.equal(doc.getElementById('file-name-input').value, 'A');
+  await row('regular-a').emit('click');
+  app.onChange({ ...app.getState().timeline, startSec: 11, endSec: 20 }, 'startSec');
+  assert.equal(row('regular-a').getAttribute('aria-disabled'), 'false');
+  const aCheck = row('regular-a').children.find(node => node.listeners.has('change')); aCheck.checked = true; await aCheck.emit('change');
+  assert.equal(row('regular-a').getAttribute('aria-disabled'), 'false', '선택 변경 뒤 구간 유효성이 유지되어야 합니다');
+  assert.equal(aCheck.disabled, false, '유효한 판 체크를 사용할 수 있어야 합니다'); assert.equal(doc.getElementById('plays-add').disabled, false, '선택한 판을 추가할 수 있어야 합니다');
+  await doc.getElementById('plays-add').emit('click');
+  assert.equal(added[0].timeline.startSec, 11); assert.equal(added[0].timeline.endSec, 20); assert.equal(added[0].fileName, 'A');
+  await app.edit(snapshot().video);
+  await until(() => doc.getElementById('plays-list').children.length === plays.length);
+  await until(() => !doc.getElementById('preview-button').disabled);
+  await row('i-only').emit('click');
+  await new Promise(resolve => setTimeout(resolve, 1));
+  assert.equal(doc.getElementById('plays-add').disabled, true);
+  await doc.getElementById('mark-start-button').emit('click');
+  assert.equal(doc.getElementById('plays-add').disabled, true);
+  await doc.getElementById('download-button').emit('click');
+  assert.equal(added.length, 1); assert.equal(doc.getElementById('app-error').textContent, '끝점을 지정하세요');
+  playerTime = 20; await doc.getElementById('mark-end-button').emit('click');
+  assert.equal(row('i-only').children[1].disabled, false);
+  await row('regular-b').emit('click');
+  await row('i-only').emit('click');
+  assert.equal(app.getState().timeline.startSec, 0); assert.equal(app.getState().timeline.endSec, 20);
+  await doc.getElementById('download-button').emit('click');
+  assert.equal(added.at(-1).timeline.startSec, 0); assert.equal(added.at(-1).timeline.endSec, 20);
+  const move = () => keyHandlers.get('keydown')({ code: 'ArrowRight', key: 'ArrowRight', altKey: true, target: doc,
+    preventDefault() {}, stopPropagation() {} });
+  move(); move();
+  assert.equal(app.getState().timeline.startSec, 2); assert.equal(app.getState().timeline.endSec, 22);
+  await row('regular-b').emit('click');
+  await row('i-only').emit('click');
+  assert.equal(app.getState().timeline.startSec, 2); assert.equal(app.getState().timeline.endSec, 22);
+  const iCheck = row('i-only').children[1]; iCheck.checked = true; await iCheck.emit('change');
+  await doc.getElementById('plays-add').emit('click');
+  assert.equal(added.at(-1).timeline.startSec, 2); assert.equal(added.at(-1).timeline.endSec, 22);
+  await row('o-only').emit('click');
+  playerTime = 10; await new Promise(resolve => setTimeout(resolve, 1));
+  await doc.getElementById('mark-end-button').emit('click');
+  assert.equal(doc.getElementById('plays-add').disabled, true);
+  assert.equal(app.getState().timeline.startSec, 0); assert.equal(app.getState().timeline.endSec, 10);
+  await row('regular-b').emit('click'); await row('o-only').emit('click');
+  assert.equal(app.getState().timeline.startSec, 0); assert.equal(app.getState().timeline.endSec, 10);
+  playerTime = 5; await new Promise(resolve => setTimeout(resolve, 1));
+  await doc.getElementById('mark-start-button').emit('click');
+  assert.equal(row('o-only').children[1].disabled, false);
 });
 
 test('queue status actions use SVG, stop bubbling, and surface backend errors', async t => {
@@ -1432,12 +1526,15 @@ async function mainHarness(jobs, options = {}) {
   }
   const source = (await fs.readFile('main.js', 'utf8')).split('async function initialize()')[0]
     .replace(/^import .*;\r?$/gm, '').replaceAll('import.meta.url', JSON.stringify(new URL('../main.js', import.meta.url).href));
-  const context = vm.createContext({ parseInfIds, path, fileURLToPath: url => new URL(url).pathname, URL, structuredClone,
+  const context = vm.createContext({ parseInfIds, path, fileURLToPath: url => new URL(url).pathname, URL, structuredClone, fs, Buffer,
     app: { commandLine: { hasSwitch: () => false }, getPath: () => os.tmpdir(), setPath() {} }, getLegacyUserDataPath, AsyncLocalStorage, safeToolError, createYtdlpUpdater: () => ({}), createManagedTool: () => ({}), createFfmpegDescriptor: () => ({}), createRunner: () => options.runner || {}, createPreviewStream: () => options.preview || {}, updaterPkg: { autoUpdater: {} },
     stat: fs.stat, mkdir: fs.mkdir, access: fs.access, constants, isDeepStrictEqual, normalizeYouTubeUrl, normalizeFileName, validateStateSnapshot,
     BrowserWindow: Window, Menu: { setApplicationMenu() {} }, ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
-    shell: { showItemInFolder: target => opened.push(['file', target]), openPath: async target => { opened.push(['folder', target]); return ''; } },
-    console: { error: (...args) => errors.push(args) }, createTestTool, injectedJobs: jobs, injectedSettings: options.settings });
+    console: { error: (...args) => errors.push(args) }, createTestTool, injectedJobs: jobs, injectedSettings: options.settings,
+    loadPlayClips: options.loadPlayClips || (async () => ({ plays: [], failedIds: [] })),
+    resolveWebSongId: options.resolveWebSongId || (async () => 123), redactToolText, AbortController,
+    shell: { showItemInFolder: target => opened.push(['file', target]), openPath: async target => { opened.push(['folder', target]); return ''; },
+      openExternal: async target => { opened.push(['external', target]); } } });
   vm.runInContext(source + '\njobs = injectedJobs; settings = injectedSettings || structuredClone(defaults); ytdlpUpdater = createTestTool("ytDlp", () => settings); ffmpegUpdater = createTestTool("ffmpeg", () => settings); mainURL = "http://127.0.0.1:1234/renderer/index.html"; installIPC(); globalThis.makeWindow = createWindow; globalThis.migrate = migrateSettings; globalThis.readSettings = () => structuredClone(settings); globalThis.reconcile = reconcileTools;', context);
   if (typeof jobs.resume === 'function') await context.reconcile();
   await context.makeWindow();
@@ -1608,7 +1705,8 @@ test('P stored invalid preview values reject migration without saving missing fi
 });
 
 test('P main prepare forwards whitelist and current default and preload supports one or two arguments', async () => {
-  const calls = [], h = await mainHarness({}, { preview: { prepare(...args) { calls.push(args); return { path: '/preview/token.mp4' }; } } });
+  const calls = [], h = await mainHarness({}, { preview: { prepare(...args) { calls.push(args); return { path: '/preview/token.mp4' }; } },
+    resolveWebSongId: async input => { assert.equal(input.textageSongId, 'song_1'); assert.equal(input.diff, 'HYPER'); return 456; } });
   const prepare = input => h.handlers.get('preview:prepare')(h.event(), input);
   for (const height of [360, 480, 720]) assert.equal((await prepare({ videoId: 'abcdefghijk', previewResolution: height })).ok, true);
   assert.equal((await prepare({ videoId: 'abcdefghijk' })).ok, true);
@@ -1617,12 +1715,31 @@ test('P main prepare forwards whitelist and current default and preload supports
   assert.equal(calls.length, 4);
   const selected = await mainHarness({}, { settings: { previewResolution: 720 }, preview: { prepare(id, height) { assert.equal(height, 720); return {}; } } });
   assert.equal((await selected.handlers.get('preview:prepare')(selected.event(), { videoId: 'abcdefghijk' })).ok, true);
+  const open = h.handlers.get('clips:open');
+  assert.equal((await open(h.event(), { kind: 'song', infId: 'C200074777849', side: 'dp', diff: 'ANOTHER', webSongId: 123, textageSongId: 'song_1' })).ok, true);
+  assert.equal((await open(h.event(), { kind: 'song', infId: 'C200074777849', side: 'sp', diff: 'HYPER', webSongId: null, textageSongId: 'song_1' })).ok, true);
+  assert.equal((await open(h.event(), { kind: 'play', infId: 'C200074777849', side: 'dp', playLogId: '12345678901234567' })).ok, true);
+  assert.deepEqual(h.opened.filter(entry => entry[0] === 'external'), [
+    ['external', 'https://iidx.in/dp/user/C200074777849/song/123/ANOTHER'],
+    ['external', 'https://iidx.in/sp/user/C200074777849/song/456/HYPER'],
+    ['external', 'https://iidx.in/dp/user/C200074777849/play/plays/12345678901234567'],
+  ]);
+  for (const input of [
+    { kind: 'song', infId: '../bad', side: 'dp', diff: 'ANOTHER', webSongId: 1, textageSongId: null },
+    { kind: 'song', infId: 'id', side: 'xx', diff: 'ANOTHER', webSongId: 1, textageSongId: null },
+    { kind: 'song', infId: 'id', side: 'sp', diff: 'BAD', webSongId: 1, textageSongId: null },
+    { kind: 'song', infId: 'id', side: 'sp', diff: 'ANOTHER', webSongId: 0, textageSongId: null },
+    { kind: 'play', infId: 'id', side: 'dp', playLogId: '123' },
+    { kind: 'play', infId: 'id', side: 'dp', playLogId: '12345678901234567', url: 'https://evil.test' },
+  ]) assert.equal((await open(h.event(), input)).error.code, 'INVALID_CLIP');
   let api; const payloads = [];
   vm.runInNewContext(await fs.readFile('preload.cjs', 'utf8'), { process: { isMainFrame: true }, require: () => ({
     contextBridge: { exposeInMainWorld(name, value) { api = value; } }, ipcRenderer: { invoke(channel, input) { payloads.push([channel, structuredClone(input)]); } },
   }) });
   api.preparePreview('abcdefghijk'); api.preparePreview('abcdefghijk', 720);
-  assert.deepEqual(payloads, [['preview:prepare', { videoId: 'abcdefghijk', previewResolution: undefined }], ['preview:prepare', { videoId: 'abcdefghijk', previewResolution: 720 }]]);
+  api.openClip({ kind: 'play', infId: 'id', side: 'dp', playLogId: '12345678901234567' });
+  assert.deepEqual(payloads, [['preview:prepare', { videoId: 'abcdefghijk', previewResolution: undefined }], ['preview:prepare', { videoId: 'abcdefghijk', previewResolution: 720 }],
+    ['clips:open', { kind: 'play', infId: 'id', side: 'dp', playLogId: '12345678901234567' }]]);
 });
 
 test('P main metadata retains Video snapshot verification and hides formats while queue execution excludes preview settings', async t => {

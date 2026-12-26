@@ -116,6 +116,8 @@ test('descriptor의 내부 probe와 검증도 추적하고 진행 중 탐지 종
   };
   f = fixture({ descriptor, sharedGate, withToolUse });
   const state = await f.tool.check(true, { downloadAllowed: false });
+  // 파일이 바뀌면 도구 검사 캐시를 쓰지 않는다. 이때의 실제 탐지를 붙잡는다.
+  f.files.set(f.managedPath, Buffer.from('바뀐 이전 실행 파일'));
   holdProbe = true;
   const detecting = f.tool.effective(); await turn();
   const installing = f.tool.download({ candidateId: state.candidateId, acknowledgedBytes: state.downloadBytes });

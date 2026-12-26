@@ -30,6 +30,7 @@ if (process.isMainFrame !== false) {
     metadata: (payload) => ipcRenderer.invoke('video:metadata', payload),
     saveInfId: infId => ipcRenderer.invoke('settings:save-inf-id', { infId }),
     loadPlayClips: payload => ipcRenderer.invoke('clips:load', payload),
+    openClip: payload => ipcRenderer.invoke('clips:open', payload),
     cancelPlayClips: requestId => ipcRenderer.invoke('clips:cancel', { requestId }),
     preparePreview: (videoId, previewResolution) => ipcRenderer.invoke('preview:prepare', { videoId, previewResolution }),
     add: (payload) => ipcRenderer.invoke('queue:add', payload),

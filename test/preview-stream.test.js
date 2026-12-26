@@ -154,8 +154,9 @@ test('main metadata handler returns only video and populates preview cache witho
   vm.runInNewContext(block, { handle: (channel, callback) => { handler = callback; }, URL, structuredClone,
     normalizeYouTubeUrl: value => value, invalid: (code, message) => Object.assign(new Error(message), { code }),
     safeToolError, withToolUse: async (toolId, callback) => { assert.equal(toolId, 'ytDlp'); return callback(); },
-    checkTools: async () => ({ ytDlp: { ok: true, version: 'test' }, ffmpeg: { ok: true, version: 'test' } }),
-    executionSettings: async () => ({ previewResolution: 720 }), runner: { metadataWithStreams: async (url, settings) => {
+    selectTools: async () => ({ ytDlp: { usable: true, version: 'test', path: 'effective-ytdlp' }, ffmpeg: { usable: true, version: 'test', path: 'effective-ffmpeg' } }),
+    checkTools: selected => ({ ytDlp: { ok: selected.ytDlp.usable }, ffmpeg: { ok: selected.ffmpeg.usable } }),
+    executionSettings: selected => ({ previewResolution: 720, ytDlpPath: selected.ytDlp.path, ffmpegPath: selected.ffmpeg.path }), runner: { metadataWithStreams: async (url, settings) => {
       assert.equal(settings.previewResolution, 720);
       return { video, streams: { muxed: videoFormat().url }, formats: [360, 480, 720].map(height => ({ ...videoFormat(height), acodec: 'mp4a.40' })) };
     } },

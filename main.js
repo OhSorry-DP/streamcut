@@ -18,9 +18,9 @@ import { createUpdater, getLegacyUserDataPath } from './lib/updater.js';
 import fs from 'node:fs/promises';
 import { createYtdlpUpdater, createManagedTool } from './lib/ytdlp-updater.js';
 import { createFfmpegDescriptor } from './lib/ffmpeg-tool.js';
-import { safeToolError } from './lib/tool-errors.js';
+import { safeToolError, redactToolText } from './lib/tool-errors.js';
 import { createPreviewStream } from './lib/preview-stream.js';
-import { loadPlayClips, parseInfIds } from './lib/play-clips.js';
+import { loadPlayClips, parseInfIds, resolveWebSongId } from './lib/play-clips.js';
 
 const { autoUpdater } = updaterPkg;
 
@@ -34,6 +34,42 @@ const cutModes = new Set(['fast', 'accurate']);
 const defaults = { ytDlpPath: 'yt-dlp', ffmpegPath: 'ffmpeg', outputDir: path.join(app.getPath('videos'), 'ytcut'), cutMode: 'accurate', format: 'mp4', autoUpdateYtDlp: true, autoUpdateFfmpeg: false, previewResolution: 480, alwaysUseLocalPlayer: true };
 const toolContext = new AsyncLocalStorage();
 const toolUses = new Set(), toolChildren = new Set();
+const probeCache = new Map();
+const logDir = path.join(app.getPath('userData'), 'logs');
+const downloadLogPath = path.join(logDir, 'download.log');
+const maxLogBytes = 2 * 1024 * 1024;
+let logQueue = Promise.resolve();
+function writeDownloadLog(entry) {
+  const operation = logQueue.then(async () => {
+    try {
+      await mkdir(logDir, { recursive: true });
+      let raw;
+      if (entry.raw != null) {
+        const rawBytes = Buffer.from(redactToolText(String(entry.raw)), 'utf8');
+        let start = Math.max(0, rawBytes.length - 65536);
+        while (start < rawBytes.length && (rawBytes[start] & 0xc0) === 0x80) start++;
+        raw = rawBytes.subarray(start).toString('utf8');
+      }
+      const row = { time: new Date().toISOString(), ...entry, raw };
+      const line = Buffer.from(`${JSON.stringify(row)}\n`, 'utf8');
+      const info = await stat(downloadLogPath).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+      if (!info || info.size + line.length <= maxLogBytes) {
+        await fs.appendFile(downloadLogPath, line);
+        return;
+      }
+      const old = await fs.readFile(downloadLogPath);
+      const joined = Buffer.concat([old, line]);
+      if (joined.length <= maxLogBytes) await fs.appendFile(downloadLogPath, line);
+      else {
+        let start = joined.length - maxLogBytes;
+        while (start < joined.length && joined[start] !== 0x0a) start++;
+        await fs.writeFile(downloadLogPath, joined.subarray(Math.min(joined.length, start + 1)));
+      }
+    } catch { /* 로그 실패는 작업에 영향을 주지 않는다. */ }
+  });
+  logQueue = operation.catch(() => {});
+  return operation;
+}
 let useBarrier = null, gateTail = Promise.resolve(), toolRevision = 0;
 function trackedSpawn(...args) {
   const child = spawn(...args);
@@ -72,8 +108,23 @@ function sharedGate(callback, context = {}) {
   gateTail = result.catch(() => {});
   return result;
 }
-const runner = createRunner({ spawnImpl: trackedSpawn });
+const runner = createRunner({ spawnImpl: trackedSpawn, onLog: writeDownloadLog });
 function probeCommand(binary, key) {
+  const requested = binary;
+  return stat(binary).then(info => {
+    if (info.isDirectory()) binary = path.join(binary, process.platform === 'win32' ? `${key === 'ffmpeg' ? 'ffmpeg' : 'yt-dlp'}.exe` : key);
+  }).catch(() => {}).then(() => {
+    const infoPromise = stat(binary).catch(() => null);
+    return infoPromise.then(info => {
+      const hasIdentity = path.isAbsolute(binary) && info?.isFile();
+      const cacheKey = hasIdentity ? `${binary}:${info.size}:${info.mtimeMs}` : requested;
+      const cached = probeCache.get(cacheKey);
+      if (cached && (hasIdentity || Date.now() - cached.at < 30000)) return cached.value;
+      return probeCommandUncached(binary, key).then(value => { if (value.usable) probeCache.set(cacheKey, { value, at: Date.now() }); return value; });
+    });
+  });
+}
+function probeCommandUncached(binary, key) {
   return withToolUse(key, () => new Promise(resolve => {
     let settled = false, output = '', child;
     const finish = ok => { if (settled) return; settled = true; clearTimeout(timer); resolve({ usable: ok, version: ok ? output.trim().split('\n')[0] : null, capabilities: [] }); };
@@ -88,9 +139,12 @@ function probeCommand(binary, key) {
     } catch { finish(false); }
   }));
 }
-async function checkTools() {
-  const selected = await Promise.all([ytdlpUpdater.effective(), effectiveFfmpeg()]);
-  return Object.fromEntries(['ytDlp', 'ffmpeg'].map((id, index) => [id, { ok: selected[index].usable, version: selected[index].version }]));
+async function selectTools() {
+  const [ytDlp, ffmpeg] = await Promise.all([ytdlpUpdater.effective(), effectiveFfmpeg()]);
+  return { ytDlp, ffmpeg };
+}
+function checkTools(selected) {
+  return Object.fromEntries(['ytDlp', 'ffmpeg'].map(id => [id, { ok: selected[id].usable, version: selected[id].version }]));
 }
 let window;
 let store;
@@ -113,9 +167,8 @@ async function effectiveFfmpeg() {
   if ((await stat(selected.path).catch(() => null))?.isDirectory()) selected.path = path.join(selected.path, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
   return selected;
 }
-async function executionSettings() {
-  const [ytDlp, ffmpeg] = await Promise.all([ytdlpUpdater.effective(), effectiveFfmpeg()]);
-  return { ...Object.fromEntries(Object.keys(defaults).map(key => [key, settings[key]])), ytDlpPath: ytDlp.path, ffmpegPath: ffmpeg.path };
+function executionSettings(selected) {
+  return { ...Object.fromEntries(Object.keys(defaults).map(key => [key, settings[key]])), ytDlpPath: selected.ytDlp.path, ffmpegPath: selected.ffmpeg.path };
 }
 function toolStates() {
   return { revision: toolRevision, ytDlp: ytdlpUpdater.getState(), ffmpeg: ffmpegUpdater.getState() };
@@ -128,7 +181,7 @@ function reconcileTools() {
   if (readinessOperation) return readinessOperation;
   readinessOperation = (async () => {
     if (quitting || shutdownPromise) return;
-    const tools = await checkTools();
+    const tools = checkTools(await selectTools());
     toolsReady = tools.ytDlp.ok && tools.ffmpeg.ok;
     if (toolsReady) await jobs.resume();
     else if (uiBootstrapped && !tools.ffmpeg.ok) await ffmpegUpdater.ensureInstalled();
@@ -138,6 +191,7 @@ function reconcileTools() {
 const metadataCache = new Map();
 const clipRequests = new Map();
 let settingsSaveQueue = Promise.resolve();
+let queueActivitySignature = '';
 function serializeSettingsSave(operation) {
   const result = settingsSaveQueue.then(operation);
   settingsSaveQueue = result.catch(() => {});
@@ -273,7 +327,7 @@ function installIPC() {
     return toolStates();
   });
   handle('app:bootstrap', async () => {
-    const tools = await checkTools();
+    const tools = checkTools(await selectTools());
     if (!uiBootstrapped) {
       uiBootstrapped = true;
       ffmpegUpdater.start();
@@ -288,6 +342,7 @@ function installIPC() {
     else delete next.infId;
     await jobs.saveSettings(next);
     settings = next;
+    probeCache.clear();
     await ytdlpUpdater.refreshSettings();
     await ffmpegUpdater.refreshSettings();
     publishTools();
@@ -351,6 +406,28 @@ function installIPC() {
     if (controller) controller.abort();
     return { cancelled: !!controller };
   });
+  handle('clips:open', async input => {
+    if (!record(input) || !['song', 'play'].includes(input.kind) || !/^[A-Za-z0-9]{1,64}$/.test(input.infId || '') || !['dp', 'sp'].includes(input.side)) throw invalid('INVALID_CLIP', '곡 기록을 열 수 없습니다.');
+    const allowedKeys = input.kind === 'song' ? ['kind', 'infId', 'side', 'diff', 'webSongId', 'textageSongId'] : ['kind', 'infId', 'side', 'playLogId'];
+    if (Object.keys(input).length !== allowedKeys.length || Object.keys(input).some(key => !allowedKeys.includes(key))) throw invalid('INVALID_CLIP', '곡 기록을 열 수 없습니다.');
+    let target;
+    if (input.kind === 'song') {
+      if (!['NORMAL', 'HYPER', 'ANOTHER', 'LEGGENDARIA'].includes(input.diff) || !(input.textageSongId == null || /^[A-Za-z0-9_-]{1,64}$/.test(input.textageSongId))) throw invalid('INVALID_CLIP', '곡 기록을 열 수 없습니다.');
+      let songId = input.webSongId;
+      if (songId !== null && songId !== undefined && (!Number.isSafeInteger(songId) || songId <= 0)) throw invalid('INVALID_CLIP', '곡 기록을 열 수 없습니다.');
+      if (songId == null && input.textageSongId) {
+        try { songId = await resolveWebSongId({ textageSongId: input.textageSongId, diff: input.diff }); }
+        catch { throw invalid('SONG_UNAVAILABLE', '곡 기록을 열 수 없습니다.'); }
+      }
+      if (!Number.isSafeInteger(songId) || songId <= 0) throw invalid('INVALID_CLIP', '곡 기록을 열 수 없습니다.');
+      target = `https://iidx.in/${input.side}/user/${input.infId}/song/${songId}/${input.diff}`;
+    } else {
+      if (!/^\d{17}$/.test(input.playLogId || '')) throw invalid('INVALID_CLIP', '곡 기록을 열 수 없습니다.');
+      target = `https://iidx.in/${input.side}/user/${input.infId}/play/plays/${input.playLogId}`;
+    }
+    await shell.openExternal(target);
+    return { opened: true };
+  });
   handle('video:metadata', async input => {
     let normalized;
     try { normalized = normalizeYouTubeUrl(input?.url); } catch { throw invalid('INVALID_URL', 'YouTube 주소가 필요합니다.'); }
@@ -358,9 +435,10 @@ function installIPC() {
     let video, formats, warnings;
     try {
       ({ video, formats, warnings } = await withToolUse('ytDlp', async () => {
-        const tools = await checkTools();
+        const selected = await selectTools();
+        const tools = checkTools(selected);
         if (!tools.ytDlp.ok) throw invalid('TOOL_NOT_READY', '도구 설치가 끝난 뒤 다시 시도해 주세요.');
-        return runner.metadataWithStreams(normalized, await executionSettings());
+        return runner.metadataWithStreams(normalized, executionSettings(selected));
       }));
     } catch (error) {
       if (error.code === 'TOOL_NOT_READY') throw error;
@@ -375,13 +453,14 @@ function installIPC() {
   handle('queue:add', async input => {
     const snapshot = validateSnapshot(input?.snapshot);
     return sharedGate(async () => {
-      const tools = await checkTools();
+      const selected = await selectTools();
+      const tools = checkTools(selected);
       if (!toolsReady || !tools.ytDlp.ok || !tools.ffmpeg.ok) throw invalid('TOOL_NOT_READY', '도구 설치가 끝난 뒤 다시 시도해 주세요.');
-      return jobs.add(snapshot, await executionSettings());
+      return jobs.add(snapshot, executionSettings(selected));
     });
   });
   handle('queue:retry', async input => sharedGate(async () => {
-    const tools = await checkTools();
+    const tools = checkTools(await selectTools());
     if (!toolsReady || !tools.ytDlp.ok || !tools.ffmpeg.ok) throw invalid('TOOL_NOT_READY', '도구 설치가 끝난 뒤 다시 시도해 주세요.');
     return jobs.retry(input?.id);
   }));
@@ -472,7 +551,11 @@ async function initialize() {
     if (window && !window.isDestroyed()) window.webContents.send('queue:changed', payload);
     void ytdlpUpdater?.queueChanged();
     void ffmpegUpdater?.queueChanged();
-    if (ytdlpUpdater && ffmpegUpdater) void reconcileTools().catch(() => {});
+    const activity = payload.items.filter(item => ['running', 'waiting'].includes(item.status)).map(item => `${item.id}:${item.status}:${item.retryAt ?? ''}`).join('|');
+    if (activity !== queueActivitySignature) {
+      queueActivitySignature = activity;
+      if (ytdlpUpdater && ffmpegUpdater) void reconcileTools().catch(() => {});
+    }
   } });
   await jobs.init(defaults);
   settings = jobs.getSettings();
@@ -481,6 +564,7 @@ async function initialize() {
     fetch: globalThis.fetch, spawn: trackedSpawn, fs, jobs, getSettings: () => settings, sharedGate, withToolUse,
     managedPath: path.join(app.getPath('userData'), 'bin', 'yt-dlp.exe'),
     onChange: state => {
+      if (['installed', 'updated'].includes(state.status)) probeCache.clear();
       if (window && !window.isDestroyed()) window.webContents.send('ytdlp:changed', state);
       publishTools();
       if (['installed', 'updated'].includes(state.status)) void reconcileTools().catch(() => {});
@@ -495,6 +579,7 @@ async function initialize() {
     fetch: globalThis.fetch, spawn: trackedSpawn, fs, jobs, getSettings: () => settings, sharedGate, withToolUse,
     descriptor: ffmpegDescriptor, managedPath: managedFfmpeg,
     onChange: state => {
+      if (['installed', 'updated'].includes(state.status)) probeCache.clear();
       publishTools();
       if (['installed', 'updated'].includes(state.status)) void reconcileTools().catch(() => {});
     },

@@ -154,10 +154,11 @@ h2 { font-size: 17px; }
 #panel-plays, #panel-queue { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; }
 .plays-controls { display: flex; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .plays-controls select { flex: 1; padding: 5px 8px; font-size: 12px; }
+.plays-updated-filter { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; white-space: nowrap; }
 #plays-status { flex-shrink: 0; color: var(--muted); padding: 10px 12px; font-size: 12px; }
 #plays-status:empty { display: none; }
 #plays-list { flex: 1; min-height: 0; overflow-y: auto; list-style: none; padding: 0; margin: 0; }
-.play-row { display: grid; grid-template-columns: 4px 18px minmax(0, 1fr) auto; column-gap: 10px; align-items: center; height: 56px; padding-right: 12px; border-bottom: 1px solid var(--border); cursor: pointer; }
+.play-row { display: grid; grid-template-columns: 4px 18px minmax(0, 1fr) auto; column-gap: 10px; align-items: center; min-height: 56px; padding-right: 12px; border-bottom: 1px solid var(--border); cursor: pointer; }
 .play-row:hover, .play-row:focus-visible { background: var(--surface); }
 .play-row.active { background: var(--accent-soft); }
 .play-lamp { align-self: stretch; background: var(--lamp); }
@@ -168,6 +169,13 @@ h2 { font-size: 17px; }
 .play-sub b { font-weight: 600; }
 .play-score { text-align: right; font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums; }
 .play-score small { display: block; font-size: 11px; line-height: 18px; color: var(--muted); }
+.play-extra { grid-column: 3 / -1; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; width: 100%; line-height: 16px; }
+.play-extra-info { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; overflow: hidden; }
+.play-extra-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.play-edited, .play-improvement { color: var(--accent); font-size: 10px; white-space: nowrap; }
+.play-edited { flex: 0 0 auto; }
+.play-improvement { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.play-undo, .play-log { flex: 0 0 auto; padding: 2px 5px; font-size: 10px; line-height: 14px; white-space: nowrap; }
 .plays-footer { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); flex-shrink: 0; }
 .plays-footer label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .plays-footer input { width: 54px; padding: 5px 6px; font-size: 12px; text-align: right; }
@@ -189,8 +197,10 @@ h2 { font-size: 17px; }
 .queue-item:hover .queue-title, .queue-item:focus-within .queue-title, .queue-item.is-renaming .queue-title { padding-right: 162px; }
 .queue-name-input { width: 100%; min-width: 0; font-size: 13px; padding: 2px 4px; }
 .queue-name-error { font-size: 11px; color: var(--danger); overflow-wrap: anywhere; }
-.queue-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; line-height: 18px; color: var(--muted); }
-.queue-range { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.queue-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 6px; font-size: 11px; line-height: 18px; color: var(--muted); }
+.queue-range { flex: 1 1 58%; min-width: 180px; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.queue-failure-reason { flex: 1 0 100%; overflow-wrap: anywhere; line-height: 16px; color: var(--danger); }
+.queue-item.status-failed { height: auto; min-height: 74px; }
 .queue-meta .status-badge { flex-shrink: 0; padding: 0; border: 0; background: none; white-space: nowrap; }
 .status-running .status-badge { color: var(--accent); }
 .status-completed .status-badge { color: var(--success); }

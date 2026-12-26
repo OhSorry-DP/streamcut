@@ -78,13 +78,13 @@ function fixture() {
   nodes['timeline-scroll'].append(nodes['timeline-content']);
   nodes['timeline-content'].append(nodes['timeline-ticks'], nodes.selection, nodes.playhead);
   nodes.selection.append(nodes['start-handle'], nodes['end-handle']);
-  const changes = [], seeks = [];
+  const changes = [], boundaries = [], seeks = [];
   const view = createTimelineView(nodes.timeline, {
-    onChange: state => changes.push(state), onSeek: sec => seeks.push(sec),
+    onChange: (state, editedBoundary) => { changes.push(state); boundaries.push(editedBoundary); }, onSeek: sec => seeks.push(sec),
   });
   const initial = { startSec: 200, endSec: 800, zoom: 2, scrollSec: 100, playheadSec: 300 };
   view.set({ durationSec: 1000 }, initial);
-  return { nodes, view, initial, changes, seeks, observer };
+  return { nodes, view, initial, changes, boundaries, seeks, observer };
 }
 
 test('uses existing HTML IDs, renders selection/ticks/playhead and maps empty-axis click to 150', () => {
@@ -152,7 +152,7 @@ test('handle capture, threshold, drag clamping and cancellation never trigger se
 });
 
 test('selection drag moves both boundaries, suppresses only its click, and clears canceled captures', () => {
-  const { nodes, view, changes, seeks } = fixture();
+  const { nodes, view, changes, boundaries, seeks } = fixture();
   const selection = nodes.selection;
   selection.emit('pointerdown', { clientX: 400 });
   assert.equal(selection.hasPointerCapture(1), true);
@@ -166,6 +166,7 @@ test('selection drag moves both boundaries, suppresses only its click, and clear
   selection.emit('pointermove', { clientX: 500, pointerId: 2 });
   assert.equal(view.getState().startSec, 250);
   assert.equal(view.getState().endSec, 850);
+  assert.equal(boundaries[0], 'range');
   selection.emit('pointerup', { pointerId: 2 });
   selection.emit('click', { clientX: 500 });
   assert.deepEqual(seeks, [291]);
@@ -239,11 +240,12 @@ test('set/get/callback states are independent copies and normalize every canonic
 });
 
 test('valid boundary inputs publish; invalid inputs preserve state; destroy removes listeners and observer', () => {
-  const { nodes, view, changes, seeks, observer } = fixture();
+  const { nodes, view, changes, boundaries, seeks, observer } = fixture();
   nodes['end-input'].value = '00:12:30.000';
   nodes['end-input'].emit('change');
   assert.equal(view.getState().endSec, 750);
   assert.equal(changes.length, 1);
+  assert.equal(boundaries[0], 'endSec');
   const before = view.getState();
   for (const text of ['bad', '900', '-1']) {
     nodes['start-input'].value = text;

@@ -60,10 +60,10 @@ export function createTimelineView(root, { onChange = () => {}, onSeek = () => {
       scroll.scrollLeft = nextScroll;
     }
   }
-  function publish(next) {
+  function publish(next, editedBoundary = null) {
     state = normalizeTimeline(next, duration);
     render();
-    onChange(copy(state));
+    onChange(copy(state), editedBoundary);
   }
   listen(scroll, 'scroll', () => {
     if (!state) return;
@@ -93,7 +93,7 @@ export function createTimelineView(root, { onChange = () => {}, onSeek = () => {
     pointer.moved = true;
     const delta = deltaX * duration / (width() * state.zoom);
     const bounded = Math.max(-pointer.startSec, Math.min(duration - pointer.endSec, delta));
-    publish({ ...state, startSec: pointer.startSec + bounded, endSec: pointer.endSec + bounded });
+    publish({ ...state, startSec: pointer.startSec + bounded, endSec: pointer.endSec + bounded }, 'range');
   });
   const finishSelectionPointer = (event, cancelled = false) => {
     if (pointer?.target !== selection || pointer.id !== event.pointerId) return;
@@ -125,7 +125,7 @@ export function createTimelineView(root, { onChange = () => {}, onSeek = () => {
             (field === 'startSec' ? sec > state.endSec - gap : sec < state.startSec + gap)) {
           throw new RangeError('Invalid selection boundary');
         }
-        publish({ ...state, [field]: sec });
+        publish({ ...state, [field]: sec }, field);
       } catch (error) {
         if (!(error instanceof RangeError)) throw error;
         render();
@@ -149,7 +149,7 @@ export function createTimelineView(root, { onChange = () => {}, onSeek = () => {
       const sec = pointer.value + delta * duration / (width() * state.zoom);
       publish({ ...state, [field]: field === 'startSec'
         ? Math.max(0, Math.min(state.endSec - gap, sec))
-        : Math.min(duration, Math.max(state.startSec + gap, sec)) });
+        : Math.min(duration, Math.max(state.startSec + gap, sec)) }, field);
     });
     const release = event => {
       if (!pointer || pointer.handle !== handle || pointer.id !== event.pointerId) return;

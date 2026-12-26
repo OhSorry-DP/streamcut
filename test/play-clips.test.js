@@ -23,14 +23,13 @@ test('판정 합계가 노트의 95%보다 적을 때만 길이를 줄인다', (
 test('정확히 95%면 길이를 줄이지 않고 배속 1은 길이를 유지한다', async () => {
   assert.equal(calculateClipRange({ positionSec: 200, previousPositionSec: null, durationSec: 100, notes: 100, judge16: '95 0 0 0 0 0 0 0 0 0' }).playedSec, 100);
   const play = { timestamp: '2026-11-27T09:05:36.415Z', song_id: '29029', title: 'Fegrix', difficulty: 'DPA', notes: '1803', ex_score: '2214', miss_count: '90', clear_lamp: '1', dj_rate_pct: '61.40', dj_rank: 'B', judge_16: '374 271 214 17 55 442 311 132 8 10 44 15 270 283 215 160', play_speed: '1.00', textage_song_id: 'fegrix' };
-  const responses = [
-    { plays: [play] },
-    { charts: [{ diff: 'ANOTHER', physical: { features: { NOTES: { duration: 240 } } } }] },
-  ];
   const urls = [];
   const fetchImpl = async url => {
     urls.push(url);
-    const payload = responses.shift();
+    const parsed = new URL(url);
+    const payload = parsed.pathname.endsWith('/plays') ? { plays: [play] }
+      : parsed.pathname === '/api/song' ? { charts: [{ diff: 'ANOTHER', physical: { features: { NOTES: { duration: 240 } } } }] }
+        : parsed.pathname.includes('/recent') ? { rows: [] } : { charts: [] };
     return {
       ok: true,
       body: new ReadableStream({
@@ -44,7 +43,7 @@ test('정확히 95%면 길이를 줄이지 않고 배속 1은 길이를 유지�
   const releaseTimestamp = Date.parse(play.timestamp) / 1000 - 45;
   const { plays } = await loadPlayClips({ infId: 'C123', releaseTimestamp, videoDurationSec: 60, fetchImpl });
   assert.deepEqual({ title: plays[0].title, difficulty: plays[0].difficulty, playedSec: plays[0].playedSec, stopped: plays[0].stopped, rank: plays[0].rank, rate: plays[0].rate, miss: plays[0].miss, ex: plays[0].ex }, { title: 'Fegrix', difficulty: 'DPA', playedSec: 120, stopped: false, rank: 'B', rate: 61.4, miss: 90, ex: 2214 });
-  assert.match(urls[1], /diff=ANOTHER/);
+  assert.ok(urls.some(url => new URL(url).searchParams.get('diff') === 'ANOTHER'));
 });
 
 test('성공한 두 INF 기록을 합치고 실패 ID와 계정을 넘는 직전 판 제한을 반환한다', async () => {
@@ -93,4 +92,33 @@ test('SP는 DP 공통 길이를 먼저 쓰고 SP 보조 추정치는 DP에 적�
   assert.equal(result.plays.find(play => play.difficulty === 'DPH').playedSec, 60);
   assert.equal(result.plays.find(play => play.difficulty === 'SPH').playedSec, 60);
   assert.deepEqual(spFallbackCalls, ['same-song']);
+});
+
+test('방송 전 기록부터 누적하고 반복 채보·모드별 NEW·최종값 초과·미상·누락·부분 실패를 판정한다', async () => {
+  const releaseTimestamp = Date.parse('2026-12-20T00:00:00Z') / 1000;
+  const make = (offset, difficulty, textage, ex, lamp, miss) => ({ timestamp: new Date((releaseTimestamp + offset) * 1000).toISOString(), song_id: String(100 + offset), title: textage, difficulty, notes: '100', judge_16: '100 0 0 0 0 0 0 0 0 0', textage_song_id: textage, ex_score: ex, clear_lamp: lamp, miss_count: miss });
+  const plays = [make(-30, 'DPA', 'chart-a', 900, 1, 100), make(10, 'DPA', 'chart-a', 1300, 3, 80), make(20, 'DPA', 'chart-a', 1100, 5, 0), make(30, 'SPA', 'chart-b', 500, 2, 10), make(35, 'SPA', 'chart-b', 600, 4, 0), make(40, 'DPH', 'missing', 300, 1, 20)];
+  const recent = [
+    { played: '2026-12-20', textage_song_id: 'chart-a', diff: 'ANOTHER', song_id: 1104, prev_lamp: 'NO PLAY', prev_ex_score: null, prev_bp: null, ex_score: 1200, lamp: 'HARD', bp: 0 },
+    { date_kst: '2026-12-20', textage_song_id: 'chart-b', diff: 'ANOTHER', song_id: '1609', prev_lamp: 'NO PLAY', prev_ex_score: null, prev_bp: null, ex_score: 600, lamp: 'CLEAR', bp: 0 },
+  ];
+  const fetchImpl = async url => {
+    const parsed = new URL(url);
+    if (parsed.pathname.endsWith('/A/plays')) return response({ plays });
+    if (parsed.pathname.endsWith('/B/plays')) return response({ plays: [] });
+    if (parsed.pathname.endsWith('/C/plays')) return response({}, false);
+    if (parsed.pathname.includes('/recent')) return response({ rows: parsed.pathname.includes('/sp/') ? [recent[1]] : [recent[0]] });
+    return response({ charts: [] });
+  };
+  const result = await loadPlayClips({ infId: 'A, B, C', releaseTimestamp, videoDurationSec: 60, fetchImpl });
+  assert.deepEqual(result.failedIds, ['C']);
+  const [improved, repeat, fresh, afterNew, missing] = result.plays;
+  assert.deepEqual(improved.improvement, { isNew: false, exDelta: null, lampFrom: 1, lampTo: 3, missDelta: 20 });
+  assert.deepEqual(repeat.improvement, { isNew: false, exDelta: null, lampFrom: 3, lampTo: 5, missDelta: 80 });
+  assert.deepEqual(fresh.improvement, { isNew: true, exDelta: null, lampFrom: null, lampTo: null, missDelta: null });
+  assert.deepEqual(afterNew.improvement, { isNew: false, exDelta: 100, lampFrom: 2, lampTo: 4, missDelta: 10 });
+  assert.equal(missing.improvement, null);
+  assert.equal(improved.side, 'dp'); assert.equal(fresh.side, 'sp');
+  assert.equal(improved.webSongId, 1104); assert.equal(fresh.webSongId, 1609);
+  assert.equal(improved.playLogId, plays[1].timestamp.replace(/\D/g, ''));
 });

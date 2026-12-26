@@ -253,3 +253,62 @@ test('save rejection rejects add, prevents spawning and success notices; shutdow
   assert.equal(f.flushed, 2);
   assert.equal(f.writes.at(-1)[0].status, 'waiting');
 });
+
+test('automatic retry checks the 20 second boundary, waits three seconds once, cancels and recovers safely', async () => {
+  const f = fixture(); await f.jobs.init();
+  const a = await f.jobs.add(snapshot('mkv'));
+  const old = f.starts[0].callbacks;
+  await old.onError(Object.assign(new Error('private raw'), { classification: 'NETWORK', elapsedMs: 20000, progress: 0, phase: 'downloading' }));
+  assert.equal(f.jobs.list()[0].status, 'waiting');
+  assert.equal(f.jobs.list()[0].autoRetryUsed, true);
+  assert.equal(f.jobs.list()[0].retryAt, 3000);
+  assert.equal(f.jobs.list()[0].attempt, 2);
+  const b = await f.jobs.add(snapshot('mp4'));
+  assert.equal(f.starts.length, 2);
+  await f.clock.advance(2999);
+  assert.equal(f.starts.length, 2);
+  await f.jobs.cancel(a.id);
+  await f.starts[1].callbacks.onDone({ path: 'b.mp4' });
+  await f.clock.advance(1);
+  assert.equal(f.starts.some(row => row.item.id === a.id && row.item.attempt === 3), false);
+  await old.onError(Object.assign(new Error('late'), { classification: 'NETWORK', elapsedMs: 1, progress: 0, phase: 'downloading' }));
+  assert.equal(f.jobs.list().find(row => row.id === a.id).status, 'cancelled');
+  assert.equal(f.jobs.list().find(row => row.id === b.id).status, 'completed');
+  await f.jobs.shutdown();
+
+  const automatic = fixture(); await automatic.jobs.init();
+  const retrying = await automatic.jobs.add(snapshot('mkv'));
+  const firstCallbacks = automatic.starts[0].callbacks;
+  await firstCallbacks.onError(Object.assign(new Error('network'), { classification: 'NETWORK', elapsedMs: 20000, progress: 0, phase: 'downloading' }));
+  await automatic.clock.advance(2999);
+  assert.equal(automatic.starts.length, 1);
+  await automatic.clock.advance(1);
+  assert.equal(automatic.starts.length, 2);
+  assert.equal(automatic.starts[1].item.attempt, 2);
+  await firstCallbacks.onDone({ path: 'late.mkv' });
+  assert.equal(automatic.jobs.list()[0].status, 'running');
+  await automatic.starts[1].callbacks.onError(Object.assign(new Error('again'), { classification: 'NETWORK', elapsedMs: 100, progress: 0, phase: 'downloading' }));
+  assert.equal(automatic.jobs.list()[0].status, 'failed');
+  assert.equal(automatic.jobs.list()[0].autoRetryUsed, true);
+  await automatic.jobs.shutdown();
+
+  const boundary = fixture(); await boundary.jobs.init();
+  const boundaryItem = await boundary.jobs.add(snapshot('mp4'));
+  await boundary.starts[0].callbacks.onError(Object.assign(new Error('slow'), { classification: 'NETWORK', elapsedMs: 20001, progress: 0, phase: 'downloading' }));
+  assert.equal(boundary.jobs.list().find(row => row.id === boundaryItem.id).status, 'failed');
+  await boundary.jobs.shutdown();
+
+  const recovery = fixture([{ id: 'reserved', attempt: 2, status: 'waiting', retryAt: 9000, autoRetryUsed: true, snapshot: snapshot('mkv'), execution: {} }]);
+  await recovery.jobs.init();
+  assert.equal(recovery.jobs.list()[0].status, 'failed');
+  assert.equal(recovery.jobs.list()[0].retryAt, null);
+  assert.equal(recovery.jobs.list()[0].autoRetryUsed, true);
+  await recovery.jobs.retry('reserved');
+  await recovery.jobs.shutdown();
+
+  const excluded = fixture(); await excluded.jobs.init();
+  const item = await excluded.jobs.add(snapshot('mkv'));
+  await excluded.starts[0].callbacks.onError(Object.assign(new Error('429'), { classification: 'RATE_LIMITED', elapsedMs: 1, progress: 0, phase: 'downloading' }));
+  assert.equal(excluded.jobs.list().find(row => row.id === item.id).status, 'failed');
+  await excluded.jobs.shutdown();
+});
